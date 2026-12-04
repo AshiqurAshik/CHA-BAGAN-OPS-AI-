@@ -1,10 +1,6 @@
 import React from "react";
-import SloMonitor from "../components/dashboard/SloMonitor";
+import CommandCenter from "./CommandCenter";
 
 export default function Dashboard() {
-  return (
-    <div className="space-y-6">
-      <SloMonitor />
-    </div>
-  );
+  return <CommandCenter />;
 }

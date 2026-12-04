@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
+import { createOtelMiddleware } from "./config/otel.js";
 import healthRoutes from "./routes/healthRoutes.js";
 import dbRoutes from "./routes/dbRoutes.js";
 import sloRoutes from "./routes/sloRoutes.js";
@@ -14,6 +15,7 @@ app.use(cors({
   origin: process.env.FRONTEND_URL || "http://localhost:5173"
 }));
 app.use(express.json());
+app.use(createOtelMiddleware());
 
 app.use("/api/health", healthRoutes);
 app.use("/api/db-check", dbRoutes);

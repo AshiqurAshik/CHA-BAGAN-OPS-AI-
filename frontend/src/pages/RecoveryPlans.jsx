@@ -123,13 +123,13 @@ export default function RecoveryPlans() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800/90 bg-[#0b1220] p-4 sm:flex-row sm:items-center">
+      <div className="sre-card flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
         <div>
-          <label className="block text-[11px] font-medium text-slate-400">Select Incident</label>
+          <label className="block text-[11px] font-medium text-[#94A3B8]">Select Incident</label>
           <select
             value={selectedId}
             onChange={(e) => setSelectedId(e.target.value)}
-            className="mt-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-cyan-400 focus:outline-none"
+            className="mt-1 rounded-lg border border-slate-700/60 bg-[#080D16] px-3 py-1.5 text-xs text-[#F1F5F9] focus:border-[#36B8D8] focus:outline-none"
           >
             {incidents.map((item) => (
               <option key={item.id} value={item.id}>

@@ -5,23 +5,29 @@ export default function Card({
   title,
   subtitle,
   action,
+  variant = "default",
   className = "",
   bodyClassName = "",
 }) {
+  const shellClass =
+    variant === "holographic"
+      ? "sre-holo-card"
+      : variant === "elevated"
+      ? "sre-elevated"
+      : "sre-card";
+
   return (
-    <section
-      className={`rounded-xl border border-slate-800/90 bg-[#0b1220] shadow-sm ${className}`}
-    >
+    <section className={`${shellClass} transition-colors duration-200 ${className}`}>
       {(title || subtitle || action) && (
-        <div className="flex items-start justify-between gap-4 border-b border-slate-800/80 px-5 py-4">
-          <div>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-700/35 px-5 py-4">
+          <div className="min-w-0">
             {title && (
-              <h2 className="text-sm font-semibold tracking-tight text-slate-100">
+              <h2 className="text-sm font-semibold tracking-tight text-[#F1F5F9]">
                 {title}
               </h2>
             )}
             {subtitle && (
-              <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p>
+              <p className="mt-0.5 text-xs text-[#94A3B8]">{subtitle}</p>
             )}
           </div>
           {action && <div className="shrink-0">{action}</div>}

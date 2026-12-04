@@ -124,13 +124,46 @@ test("R7-T2: OTLP HTTP JSON ingestion persists metrics, logs, and parent-child t
     // Status & Collector reachability check
     const statusRes = await fetch(`${base}/status?scenarioId=${scenarioId}`).then((r) => r.json());
     assert.equal(statusRes.success, true);
+    assert.ok(statusRes.meta?.timestamp);
     assert.ok(["CONNECTED", "UNAVAILABLE"].includes(statusRes.data.collector.status));
+
+    // Diagnostics check
+    const diagRes = await fetch(`${base}/diagnostics?scenarioId=${scenarioId}`).then((r) => r.json());
+    assert.equal(diagRes.success, true);
+    assert.ok(Array.isArray(diagRes.data.items));
+    assert.equal(diagRes.data.database.status, "CONNECTED");
 
     // Operational events & resolved incidents overview (R7 dashboard integration)
     const opsRes = await fetch(`${base}/operations`).then((r) => r.json());
     assert.equal(opsRes.success, true);
     assert.ok(Array.isArray(opsRes.data.execution_events));
     assert.ok(Array.isArray(opsRes.data.resolved_incidents));
+
+    // Services summary & detail check
+    const svcsRes = await fetch(`${base}/services?scenarioId=${scenarioId}`).then((r) => r.json());
+    assert.equal(svcsRes.success, true);
+    assert.equal(svcsRes.data.length, 7);
+    const svcDetailRes = await fetch(`${base}/services/${svcsRes.data[0].id}?scenarioId=${scenarioId}`).then((r) => r.json());
+    assert.equal(svcDetailRes.success, true);
+    assert.equal(svcDetailRes.data.service.id, svcsRes.data[0].id);
+
+    // Execute full TC01-TC15 backend test runner via HTTP
+    const listTests = await fetch(`${base}/tests`).then((r) => r.json());
+    assert.equal(listTests.success, true);
+    assert.equal(listTests.data.tests.length, 15);
+
+    const runAll = await fetch(`${base}/tests/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }).then((r) => r.json());
+    assert.equal(runAll.success, true);
+    assert.equal(runAll.data.total, 15);
+    assert.equal(runAll.data.failed, 0, `Expected 0 failed TC01-TC15 tests, got: ${JSON.stringify(runAll.data.results.filter((x) => x.status !== "PASS"))}`);
+
+    const runDetails = await fetch(`${base}/tests/${runAll.data.run_id}/results`).then((r) => r.json());
+    assert.equal(runDetails.success, true);
+    assert.equal(runDetails.data.passed, 15);
   } finally {
     srv.close();
     // Clean up only the ephemeral R7 test scenario rows
