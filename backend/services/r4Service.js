@@ -1,7 +1,8 @@
 import { sql } from "../config/neon.js";
 import { resolveTargetForService } from "../adapters/simulatedClusterAdapter.js";
 import { EXECUTION_CONFIG } from "../config/execution.config.js";
-import { getIncidentById } from "./r2EvidenceService.js";
+import { getIncidentById, inferScenarioFromIncident } from "./r2EvidenceService.js";
+import { captureTelemetrySnapshot } from "./sharedTelemetryService.js";
 
 export const RECOVERY_LADDER = [
   { level: 1, name: "Retry with Backoff" },
@@ -294,12 +295,29 @@ export async function generateRecoveryPlan(incidentId, { force = false, preserve
     maintenance_window_ok: true,
   });
 
+  const scenarioId = inferScenarioFromIncident(incident) || "LIVE";
+  const telemetryContext = await captureTelemetrySnapshot({
+    serviceId: incident.service_id,
+    serviceName: incident.service_name,
+    scenarioId,
+  }).catch(() => null);
+
+  let impactDimension = "INSUFFICIENT_DATA";
+  if (telemetryContext && telemetryContext.source !== "NO_DATA") {
+    const availBad = (telemetryContext.error_rate_percentage || 0) > 0.1;
+    const latBad = (telemetryContext.latency_p95_ms || 0) > 250;
+    impactDimension = availBad && latBad ? "BOTH" : availBad ? "AVAILABILITY" : latBad ? "LATENCY" : "HEALTHY";
+  }
+
   const actionsPayload = {
     recommended: action,
     escalation_reason: action.action_type === "WORKFLOW_ACTION" ? action.reason : null,
     safety_gates: safety.gates,
     safety_overall: safety.overall,
     ladder: RECOVERY_LADDER,
+    telemetry_context: telemetryContext
+      ? { ...telemetryContext, impact_dimension: impactDimension }
+      : null,
   };
 
   const approvalState = safety.overall === "BLOCKED" ? "REJECTED" : "PENDING";

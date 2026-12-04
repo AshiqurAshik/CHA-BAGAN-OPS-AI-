@@ -1,5 +1,7 @@
 import { sql } from "../config/neon.js";
 import { parseDurationMs } from "../utils/duration.js";
+import { withOtelSpan } from "../config/otel.js";
+import { computeLatencyPercentiles, getSharedServiceTelemetry } from "./sharedTelemetryService.js";
 
 const SUCCESS_OUTCOMES = new Set(["success", "ok", "200"]);
 
@@ -331,103 +333,230 @@ export async function ensureBurnRateIncident({ serviceId, scenarioId, burnRateRe
   return { created: true, incident };
 }
 
-export async function evaluateServiceSlo({ serviceId, scenarioId = null, persist = true }) {
-  const config = await getActiveSloConfig(serviceId);
-  if (!config) {
-    return null;
-  }
+export async function evaluateServiceSlo({
+  serviceId,
+  scenarioId = null,
+  persist = true,
+  latencyObjectiveMs = null,
+} = {}) {
+  return withOtelSpan(
+    "r1.evaluateServiceSlo",
+    { "service.id": serviceId, "deployment.environment": scenarioId || "LIVE" },
+    async () => {
+      const config = await getActiveSloConfig(serviceId);
+      if (!config) {
+        return null;
+      }
 
-  const windowDays = Number(config.window_days);
-  const obsRows = scenarioId
-    ? await sql.query(
-        `SELECT id, scenario_id, request_id, service_id, outcome, attempt_number, is_canary, mesh_rejected, latency_ms, observed_at
-         FROM request_observations
-         WHERE service_id = $1 AND scenario_id = $2
-         ORDER BY observed_at ASC`,
-        [serviceId, scenarioId]
-      )
-    : await sql.query(
-        `SELECT id, scenario_id, request_id, service_id, outcome, attempt_number, is_canary, mesh_rejected, latency_ms, observed_at
-         FROM request_observations
-         WHERE service_id = $1 AND scenario_id = 'LIVE' AND observed_at >= NOW() - ($2 || ' days')::interval
-         ORDER BY observed_at ASC`,
-        [serviceId, String(windowDays)]
+      const effectiveScenario = scenarioId || "LIVE";
+      const windowDays = Number(config.window_days);
+      const [obsRows, shared] = await Promise.all([
+        scenarioId
+          ? sql.query(
+              `SELECT id, scenario_id, request_id, service_id, outcome, attempt_number, is_canary, mesh_rejected, latency_ms, observed_at
+               FROM request_observations
+               WHERE service_id = $1 AND scenario_id = $2
+               ORDER BY observed_at ASC`,
+              [serviceId, scenarioId]
+            )
+          : sql.query(
+              `SELECT id, scenario_id, request_id, service_id, outcome, attempt_number, is_canary, mesh_rejected, latency_ms, observed_at
+               FROM request_observations
+               WHERE service_id = $1 AND scenario_id = 'LIVE' AND observed_at >= NOW() - ($2 || ' days')::interval
+               ORDER BY observed_at ASC`,
+              [serviceId, String(windowDays)]
+            ),
+        getSharedServiceTelemetry({ serviceId, scenarioId: effectiveScenario, range: "all" }).catch(() => null),
+      ]);
+
+      const usingSharedFallback = obsRows.length === 0 && (shared?.requests?.total || 0) > 0;
+      const latestSharedTime =
+        usingSharedFallback && shared.timeline?.length > 0
+          ? new Date(shared.timeline[shared.timeline.length - 1].minute_utc)
+          : null;
+
+      const referenceTime =
+        obsRows.length > 0
+          ? new Date(obsRows[obsRows.length - 1].observed_at)
+          : latestSharedTime || new Date();
+      const windowStart = new Date(referenceTime.getTime() - windowDays * 24 * 60 * 60 * 1000);
+
+      let classification = classifyObservations(obsRows, config.exclusions, scenarioId);
+      let sliResult = calculateSliAndBudget(classification, config.objective, windowDays);
+      let burnRateResult = evaluateBurnRateLadder(
+        obsRows,
+        config.exclusions,
+        scenarioId,
+        config.objective,
+        config.ladder,
+        referenceTime
       );
 
-  const referenceTime =
-    obsRows.length > 0 ? new Date(obsRows[obsRows.length - 1].observed_at) : new Date();
-  const windowStart = new Date(referenceTime.getTime() - windowDays * 24 * 60 * 60 * 1000);
+      if (usingSharedFallback) {
+        classification = {
+          eligible_requests: shared.requests.total,
+          successful_requests: shared.requests.successful,
+          failed_requests: shared.requests.failed,
+          excluded_canary: 0,
+          excluded_rate_limited: 0,
+          excluded_retries: 0,
+          total_observations: shared.requests.total,
+          telemetry_source: "metric_series",
+        };
+        sliResult = calculateSliAndBudget(classification, config.objective, windowDays);
+        // Evaluate burn rate over synthesized per-minute shared buckets
+        const errorBudgetRatio = (100 - Number(config.objective)) / 100;
+        const tiers = (config.ladder || []).map((tierCfg) => {
+          const longMs = parseDurationMs(tierCfg.long);
+          const shortMs = parseDurationMs(tierCfg.short);
+          const calcWindow = (winMs) => {
+            const cutoff = referenceTime.getTime() - winMs;
+            const winBuckets = (shared.timeline || []).filter((b) => new Date(b.minute_utc).getTime() >= cutoff);
+            const tot = winBuckets.reduce((s, b) => s + (b.requests || 0), 0);
+            const fail = winBuckets.reduce((s, b) => s + (b.errors || 0), 0);
+            if (tot === 0) return { eligible: 0, failed: 0, burn_rate: 0 };
+            return {
+              eligible: tot,
+              failed: fail,
+              burn_rate: Number(((fail / tot) / Math.max(errorBudgetRatio, 1e-9)).toFixed(2)),
+            };
+          };
+          const lStats = calcWindow(longMs);
+          const sStats = calcWindow(shortMs);
+          const triggered =
+            lStats.eligible > 0 &&
+            sStats.eligible > 0 &&
+            lStats.burn_rate >= Number(tierCfg.factor) &&
+            sStats.burn_rate >= Number(tierCfg.factor);
+          return {
+            tier: tierCfg.tier,
+            long_window: tierCfg.long,
+            short_window: tierCfg.short,
+            threshold: Number(tierCfg.factor),
+            long_burn_rate: lStats.burn_rate,
+            short_burn_rate: sStats.burn_rate,
+            long_eligible: lStats.eligible,
+            short_eligible: sStats.eligible,
+            triggered,
+            action: tierCfg.tier <= 2 ? "PAGE" : "TICKET",
+          };
+        });
+        burnRateResult = {
+          tiers,
+          triggered_tier: tiers.find((t) => t.triggered) || null,
+          alert_active: tiers.some((t) => t.triggered),
+        };
+      }
 
-  const classification = classifyObservations(obsRows, config.exclusions, scenarioId);
-  const sliResult = calculateSliAndBudget(classification, config.objective, windowDays);
-  const burnRateResult = evaluateBurnRateLadder(
-    obsRows,
-    config.exclusions,
-    scenarioId,
-    config.objective,
-    config.ladder,
-    referenceTime
+      const latencyDist =
+        shared?.latency?.status === "OK"
+          ? shared.latency
+          : computeLatencyPercentiles(obsRows.map((o) => o.latency_ms).filter((v) => v != null));
+
+      const latencyEval = {
+        ...latencyDist,
+        objective_ms: latencyObjectiveMs,
+        meets_slo:
+          latencyObjectiveMs !== null && latencyDist.p95_ms !== null
+            ? latencyDist.p95_ms <= latencyObjectiveMs
+            : null,
+        status:
+          latencyDist.p95_ms === null
+            ? "NO_DATA"
+            : latencyObjectiveMs !== null
+            ? latencyDist.p95_ms <= latencyObjectiveMs
+              ? "HEALTHY"
+              : "BREACHING"
+            : "OBSERVED",
+      };
+
+      let incidentResult = null;
+      if (persist && sliResult.status !== "insufficient_data") {
+        const baseLabels = {
+          service_id: serviceId,
+          scenario_id: effectiveScenario,
+          window: `${windowDays}d`,
+        };
+        const metricsToSave = [
+          { metric_name: "sli", value: sliResult.sli_percentage, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
+          { metric_name: "error_rate", value: sliResult.error_rate_percentage, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
+          { metric_name: "error_budget_remaining", value: sliResult.error_budget.remaining_failures, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
+          { metric_name: "eligible_requests", value: classification.eligible_requests, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
+          { metric_name: "failed_requests", value: classification.failed_requests, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
+        ];
+        if (burnRateResult.triggered_tier) {
+          metricsToSave.push({
+            metric_name: "burn_rate",
+            value: burnRateResult.triggered_tier.short_burn_rate,
+            labels: { ...baseLabels, tier: burnRateResult.triggered_tier.tier },
+            window_start: windowStart,
+            window_end: referenceTime,
+          });
+          incidentResult = await ensureBurnRateIncident({ serviceId, scenarioId, burnRateResult, sliResult });
+        }
+        await saveMetricSeriesIdempotent(metricsToSave);
+      }
+
+      // Build time-series buckets with availability SLI + latency percentiles
+      const timeSeries = [];
+      if (usingSharedFallback) {
+        for (const b of shared.timeline || []) {
+          timeSeries.push({
+            timestamp: b.minute_utc,
+            sli: b.sli_percentage ?? 100,
+            eligible: b.requests,
+            failed: b.errors,
+            p50_ms: b.p50_ms,
+            p95_ms: b.p95_ms,
+            p99_ms: b.p99_ms,
+          });
+        }
+      } else {
+        const bucketMap = new Map();
+        for (const obs of obsRows) {
+          const d = new Date(obs.observed_at);
+          d.setMinutes(Math.floor(d.getMinutes() / 15) * 15, 0, 0);
+          const key = d.toISOString();
+          if (!bucketMap.has(key)) bucketMap.set(key, []);
+          bucketMap.get(key).push(obs);
+        }
+        for (const [timestamp, bucketObs] of bucketMap.entries()) {
+          const c = classifyObservations(bucketObs, config.exclusions, scenarioId);
+          if (c.eligible_requests > 0) {
+            const sli = Number(((c.successful_requests / c.eligible_requests) * 100).toFixed(2));
+            const lp = computeLatencyPercentiles(bucketObs.map((o) => o.latency_ms).filter((v) => v != null));
+            timeSeries.push({
+              timestamp,
+              sli,
+              eligible: c.eligible_requests,
+              failed: c.failed_requests,
+              p50_ms: lp.p50_ms,
+              p95_ms: lp.p95_ms,
+              p99_ms: lp.p99_ms,
+            });
+          }
+        }
+      }
+
+      return {
+        service_id: serviceId,
+        scenario_id: effectiveScenario,
+        evaluated_at: referenceTime.toISOString(),
+        telemetry_source: usingSharedFallback ? "metric_series" : obsRows.length > 0 ? "request_observations" : "NO_DATA",
+        config: {
+          objective: Number(config.objective),
+          window_days: windowDays,
+          latency_objective_ms: latencyObjectiveMs,
+          exclusions: config.exclusions,
+          ladder: config.ladder,
+        },
+        classification,
+        sli: sliResult,
+        latency: latencyEval,
+        burn_rate: burnRateResult,
+        incident: incidentResult,
+        time_series: timeSeries,
+      };
+    }
   );
-
-  let incidentResult = null;
-  if (persist && sliResult.status !== "insufficient_data") {
-    const baseLabels = {
-      service_id: serviceId,
-      scenario_id: scenarioId || "LIVE",
-      window: `${windowDays}d`,
-    };
-    const metricsToSave = [
-      { metric_name: "sli", value: sliResult.sli_percentage, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
-      { metric_name: "error_rate", value: sliResult.error_rate_percentage, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
-      { metric_name: "error_budget_remaining", value: sliResult.error_budget.remaining_failures, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
-      { metric_name: "eligible_requests", value: classification.eligible_requests, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
-      { metric_name: "failed_requests", value: classification.failed_requests, labels: baseLabels, window_start: windowStart, window_end: referenceTime },
-    ];
-    if (burnRateResult.triggered_tier) {
-      metricsToSave.push({
-        metric_name: "burn_rate",
-        value: burnRateResult.triggered_tier.short_burn_rate,
-        labels: { ...baseLabels, tier: burnRateResult.triggered_tier.tier },
-        window_start: windowStart,
-        window_end: referenceTime,
-      });
-      incidentResult = await ensureBurnRateIncident({ serviceId, scenarioId, burnRateResult, sliResult });
-    }
-    await saveMetricSeriesIdempotent(metricsToSave);
-  }
-
-  // Build simple time-series buckets for chart visualization
-  const bucketMap = new Map();
-  for (const obs of obsRows) {
-    const d = new Date(obs.observed_at);
-    d.setMinutes(Math.floor(d.getMinutes() / 15) * 15, 0, 0);
-    const key = d.toISOString();
-    if (!bucketMap.has(key)) bucketMap.set(key, []);
-    bucketMap.get(key).push(obs);
-  }
-  const timeSeries = [];
-  for (const [timestamp, bucketObs] of bucketMap.entries()) {
-    const c = classifyObservations(bucketObs, config.exclusions, scenarioId);
-    if (c.eligible_requests > 0) {
-      const sli = Number(((c.successful_requests / c.eligible_requests) * 100).toFixed(2));
-      timeSeries.push({ timestamp, sli, eligible: c.eligible_requests, failed: c.failed_requests });
-    }
-  }
-
-  return {
-    service_id: serviceId,
-    scenario_id: scenarioId || "LIVE",
-    evaluated_at: referenceTime.toISOString(),
-    config: {
-      objective: Number(config.objective),
-      window_days: windowDays,
-      exclusions: config.exclusions,
-      ladder: config.ladder,
-    },
-    classification,
-    sli: sliResult,
-    burn_rate: burnRateResult,
-    incident: incidentResult,
-    time_series: timeSeries,
-  };
 }

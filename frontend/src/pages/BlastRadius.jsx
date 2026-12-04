@@ -16,6 +16,7 @@ import Button from "../components/common/Button";
 import Loader from "../components/common/Loader";
 import StatCard from "../components/dashboard/StatCard";
 import ServiceTopology from "../components/topology/ServiceTopology";
+import { usePlatform } from "../context/PlatformContext";
 import { apiRequest, normalizeApiError } from "../utils/api";
 
 const EVIDENCE_TABS = [
@@ -28,12 +29,17 @@ const EVIDENCE_TABS = [
 ];
 
 export default function BlastRadius() {
+  const { environment } = usePlatform();
   const [incidents, setIncidents] = useState([]);
   const [services, setServices] = useState([]);
   const [telServices, setTelServices] = useState([]);
   const [selectedId, setSelectedId] = useState("");
   const [selectedService, setSelectedService] = useState("");
-  const [selectedScenario, setSelectedScenario] = useState("DEMO");
+  const [selectedScenario, setSelectedScenario] = useState(environment);
+
+  useEffect(() => {
+    setSelectedScenario(environment);
+  }, [environment]);
 
   const [data, setData] = useState(null);
   const [evidenceData, setEvidenceData] = useState(null);
@@ -257,6 +263,17 @@ export default function BlastRadius() {
               tone={br.failed_user_visible_requests > 0 ? "warning" : "info"}
             />
             <StatCard
+              label="Latency Impact (p95)"
+              value={br.latency_impact?.p95_ms != null ? `${br.latency_impact.p95_ms}ms` : "insufficient_data"}
+              delta={
+                br.latency_impact?.p95_ms != null
+                  ? `p50=${br.latency_impact.p50_ms ?? "N/A"}ms • p99=${br.latency_impact.p99_ms ?? "N/A"}ms`
+                  : "No duration samples"
+              }
+              icon={Activity}
+              tone={br.latency_impact?.p95_ms > 250 ? "warning" : "info"}
+            />
+            <StatCard
               label="Affected Replicas"
               value={
                 br.replica_impact?.status === "ok"
@@ -351,7 +368,10 @@ export default function BlastRadius() {
                       className="sre-elevated flex w-full items-center justify-between px-3 py-2 text-left hover:border-[#36B8D8]/40"
                     >
                       <span className="font-mono text-[#F1F5F9]">{r.route}</span>
-                      <span className="font-mono text-[#F16D78]">{r.failed} / {r.total} failed</span>
+                      <span className="font-mono text-xs text-[#94A3B8]">
+                        {r.latency_p95_ms != null ? `p95=${r.latency_p95_ms}ms • ` : ""}
+                        <span className="text-[#F16D78]">{r.failed} / {r.total} failed</span>
+                      </span>
                     </button>
                   ))}
                   {selectedEntity && (

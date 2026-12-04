@@ -135,6 +135,13 @@ export default function CommandCenter() {
     () => (sloEval?.time_series || []).map((p) => Number(p.sli)).filter((n) => !Number.isNaN(n)),
     [sloEval]
   );
+  const activeSvcLatency = useMemo(() => {
+    const p95List = services.map((s) => s.latency_p95).filter((v) => v !== null && v !== undefined);
+    const maxP95 = p95List.length ? Math.max(...p95List) : null;
+    const avgP50List = services.map((s) => s.latency_p50).filter((v) => v !== null && v !== undefined);
+    const avgP50 = avgP50List.length ? Number((avgP50List.reduce((a, b) => a + b, 0) / avgP50List.length).toFixed(1)) : null;
+    return { maxP95, avgP50 };
+  }, [services]);
 
   const focusedIncident =
     incidents.find((i) => i.id === selectedIncidentId) || activeIncidents[0] || incidents[0] || null;
@@ -183,6 +190,13 @@ export default function CommandCenter() {
         </div>
       )}
 
+      {telemetryStatus?.collector?.status === "UNAVAILABLE" && (
+        <div className="rounded-xl border border-[#F4B95F]/40 bg-[#F4B95F]/10 px-4 py-2.5 text-xs text-[#F4B95F]">
+          <span className="font-mono font-semibold">[{telemetryStatus?.pipeline_mode || "DEGRADED_DIRECT_INGEST"}]</span>{" "}
+          OpenTelemetry Collector is offline; real request telemetry &amp; latency are flowing through labelled degraded direct-ingestion mode.
+        </div>
+      )}
+
       {loading && incidents.length === 0 ? (
         <Card><Loader variant="shimmer" label="Loading Command Center..." /></Card>
       ) : (
@@ -219,9 +233,13 @@ export default function CommandCenter() {
               tone={budgetRem < 0 ? "critical" : "info"}
             />
             <StatCard
-              label="Telemetry Health"
-              value={telemetryStatus?.collector?.status || "UNAVAILABLE"}
-              delta={`M:${telemetryStatus?.signals?.metrics?.count ?? 0} L:${telemetryStatus?.signals?.logs?.count ?? 0} T:${telemetryStatus?.signals?.traces?.count ?? 0}`}
+              label="Telemetry &amp; Latency"
+              value={
+                activeSvcLatency.maxP95 !== null
+                  ? `${activeSvcLatency.maxP95}ms p95`
+                  : telemetryStatus?.collector?.status || "UNAVAILABLE"
+              }
+              delta={`Collector: ${telemetryStatus?.collector?.status || "UNAVAILABLE"} • M:${telemetryStatus?.signals?.metrics?.count ?? 0} L:${telemetryStatus?.signals?.logs?.count ?? 0} T:${telemetryStatus?.signals?.traces?.count ?? 0}`}
               icon={Activity}
               tone={telemetryStatus?.collector?.status === "CONNECTED" ? "success" : "warning"}
             />

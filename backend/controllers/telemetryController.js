@@ -1,6 +1,7 @@
 import {
   getOperationalOverview,
   getTelemetryDiagnostics,
+  getTelemetryRoutesSummary,
   getTelemetryServiceDetail,
   getTelemetryServicesSummary,
   getTelemetryStatus,
@@ -155,10 +156,30 @@ export async function getServices(req, res) {
     }
   }
   try {
-    const data = await getTelemetryServicesSummary(scenario, { range });
+    const data = await getTelemetryServicesSummary(scenario, { range, from: req.query.from || null, to: req.query.to || null });
     return ok(res, data, scenario, { count: data.length });
   } catch (error) {
     return fail(res, 500, "SERVICES_SUMMARY_ERROR", error.message);
+  }
+}
+
+export async function getRoutes(req, res) {
+  const scenario = req.query.scenarioId || "LIVE";
+  const range = req.query.range || "all";
+  const serviceId = req.query.serviceId || null;
+  if (serviceId && !UUID_REGEX.test(serviceId)) {
+    return fail(res, 400, "INVALID_SERVICE_ID", "serviceId must be a valid UUID");
+  }
+  try {
+    const data = await getTelemetryRoutesSummary(scenario, {
+      serviceId,
+      range,
+      from: req.query.from || null,
+      to: req.query.to || null,
+    });
+    return ok(res, data, scenario, { count: data.length });
+  } catch (error) {
+    return fail(res, 500, "ROUTES_SUMMARY_ERROR", error.message);
   }
 }
 

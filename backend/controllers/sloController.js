@@ -85,9 +85,14 @@ export async function evaluateSlo(req, res) {
   const rawScenario = req.query.scenarioId || req.body?.scenarioId || "LIVE";
   const scenarioId = rawScenario === "LIVE" ? null : String(rawScenario);
   const persist = req.method === "POST" || req.query.persist === "true";
+  const rawLatObj = req.query.latencyObjectiveMs || req.body?.latencyObjectiveMs;
+  const latencyObjectiveMs =
+    rawLatObj !== undefined && rawLatObj !== "" && !Number.isNaN(Number(rawLatObj))
+      ? Math.max(1, Number(rawLatObj))
+      : null;
 
   try {
-    const result = await evaluateServiceSlo({ serviceId, scenarioId, persist });
+    const result = await evaluateServiceSlo({ serviceId, scenarioId, persist, latencyObjectiveMs });
     if (!result) {
       return res.status(404).json({ success: false, message: "Active SLO config not found for service" });
     }

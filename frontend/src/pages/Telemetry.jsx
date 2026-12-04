@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Activity, RefreshCw, Server, Terminal } from "lucide-react";
 import Card from "../components/common/Card";
 import Badge from "../components/common/Badge";
@@ -12,6 +13,7 @@ import { apiRequest, normalizeApiError } from "../utils/api";
 
 const TABS = [
   { id: "services", label: "Service Monitoring" },
+  { id: "routes", label: "Route Telemetry" },
   { id: "collector", label: "Collector Monitoring" },
   { id: "metrics", label: "Metrics Explorer" },
   { id: "logs", label: "Logs Explorer" },
@@ -47,6 +49,8 @@ function buildSpanWaterfall(spans) {
 }
 
 export default function Telemetry() {
+  const [searchParams] = useSearchParams();
+  const initialTraceId = searchParams.get("traceId") || "";
   const { environment } = usePlatform();
   const [scenario, setScenario] = useState(environment);
   const [range, setRange] = useState("all");
@@ -55,16 +59,17 @@ export default function Telemetry() {
     setScenario(environment);
   }, [environment]);
   const [selectedService, setSelectedService] = useState("");
-  const [selectedTraceId, setSelectedTraceId] = useState("");
+  const [selectedTraceId, setSelectedTraceId] = useState(initialTraceId);
   const [logLevel, setLogLevel] = useState("ALL");
   const [logSearch, setLogSearch] = useState("");
   const [traceStatus, setTraceStatus] = useState("ALL");
-  const [activeTab, setActiveTab] = useState("services");
+  const [activeTab, setActiveTab] = useState(initialTraceId ? "traces" : "services");
   const [autoRefresh, setAutoRefresh] = useState(false);
 
   const [statusData, setStatusData] = useState(null);
   const [diagnosticsData, setDiagnosticsData] = useState(null);
   const [services, setServices] = useState([]);
+  const [routes, setRoutes] = useState([]);
   const [serviceDetail, setServiceDetail] = useState(null);
   const [operations, setOperations] = useState({ execution_events: [], resolved_incidents: [] });
   const [metrics, setMetrics] = useState([]);
@@ -91,10 +96,11 @@ export default function Telemetry() {
       const baseQs = `scenarioId=${encodeURIComponent(scenario)}&range=${encodeURIComponent(range)}`;
 
       try {
-        const [st, diag, svcs, ops, mets, lgs, trs] = await Promise.all([
+        const [st, diag, svcs, rts, ops, mets, lgs, trs] = await Promise.all([
           apiRequest(`/telemetry/status?${baseQs}`, { signal: externalSignal }),
           apiRequest(`/telemetry/diagnostics?${baseQs}`, { signal: externalSignal }),
           apiRequest(`/telemetry/services?${baseQs}`, { signal: externalSignal }),
+          apiRequest(`/telemetry/routes?${baseQs}${svcQ}`, { signal: externalSignal }).catch(() => []),
           apiRequest(`/telemetry/operations${opsQ}`, { signal: externalSignal }),
           apiRequest(`/telemetry/metrics?${baseQs}${svcQ}`, { signal: externalSignal }),
           apiRequest(`/telemetry/logs?${baseQs}${svcQ}${lvlQ}${searchQ}`, { signal: externalSignal }),
@@ -105,6 +111,7 @@ export default function Telemetry() {
         setStatusData(st);
         setDiagnosticsData(diag);
         setServices(svcs);
+        setRoutes(rts || []);
         setOperations(ops || { execution_events: [], resolved_incidents: [] });
         setMetrics(mets);
         setLogs(lgs);
@@ -244,6 +251,13 @@ export default function Telemetry() {
         </div>
       )}
 
+      {statusData?.collector?.status === "UNAVAILABLE" && (
+        <div className="rounded-xl border border-[#F4B95F]/40 bg-[#F4B95F]/10 px-4 py-2.5 text-xs text-[#F4B95F]">
+          <span className="font-mono font-semibold">[{statusData?.pipeline_mode || "DEGRADED_DIRECT_INGEST"}]</span>{" "}
+          {statusData?.collector?.reason || "OpenTelemetry Collector unavailable; operating in direct OTLP-adapter persistence mode."}
+        </div>
+      )}
+
       {loading && !statusData ? (
         <Card><Loader label="Loading OpenTelemetry pipeline status..." /></Card>
       ) : (
@@ -316,10 +330,10 @@ export default function Telemetry() {
                       <tr>
                         <th className="py-2 pr-4">Service</th>
                         <th className="py-2 pr-4">Collection</th>
-                        <th className="py-2 pr-4">Instances</th>
+                        <th className="py-2 pr-4">Pipeline State</th>
                         <th className="py-2 pr-4">Req Rate</th>
                         <th className="py-2 pr-4">Error Rate</th>
-                        <th className="py-2 pr-4">p95 Latency</th>
+                        <th className="py-2 pr-4">p50 / p95 / p99</th>
                         <th className="py-2 pr-4">Logs / Spans</th>
                         <th className="py-2">Last Observed</th>
                       </tr>
@@ -337,10 +351,16 @@ export default function Telemetry() {
                               {s.collection_status}
                             </Badge>
                           </td>
-                          <td className="py-2 pr-4 font-mono">{s.instance_count}</td>
+                          <td className="py-2 pr-4 font-mono text-[11px] text-[#94A3B8]">
+                            {s.registered ? "Reg" : "-"} / {s.instrumented ? "Instr" : "-"} / {s.actively_reporting ? "Reporting" : "Silent"}
+                          </td>
                           <td className="py-2 pr-4 font-mono">{s.request_rate != null ? `${s.request_rate}/s` : "N/A"}</td>
                           <td className="py-2 pr-4 font-mono">{s.error_rate != null ? `${s.error_rate}%` : "N/A"}</td>
-                          <td className="py-2 pr-4 font-mono">{s.latency_p95 != null ? `${s.latency_p95}ms` : "N/A"}</td>
+                          <td className="py-2 pr-4 font-mono">
+                            {s.latency_p95 != null
+                              ? `${s.latency_p50 ?? "N/A"} / ${s.latency_p95} / ${s.latency_p99 ?? "N/A"}ms`
+                              : "NO DATA"}
+                          </td>
                           <td className="py-2 pr-4 font-mono">{s.log_count} / {s.span_count}</td>
                           <td className="py-2 text-[#94A3B8]">
                             {s.last_observed_at ? new Date(s.last_observed_at).toLocaleString() : "NO DATA"}
@@ -361,9 +381,48 @@ export default function Telemetry() {
                     </div>
                     <p className="text-[#94A3B8]">
                       Instances: {serviceDetail.service.instances?.length ? serviceDetail.service.instances.join(", ") : "none recorded"} •
-                      Metrics: {serviceDetail.metrics.length} • Logs: {serviceDetail.logs.length} • Spans: {serviceDetail.traces.length}
+                      Metrics: {serviceDetail.metrics.length} • Logs: {serviceDetail.logs.length} • Spans: {serviceDetail.traces.length} • Routes: {serviceDetail.routes?.length ?? 0}
                     </p>
                   </div>
+                )}
+              </div>
+            )}
+
+            {activeTab === "routes" && (
+              <div className="overflow-x-auto text-xs">
+                {routes.length === 0 ? (
+                  <p className="text-[#94A3B8]">No route-level telemetry collected in {scenario} for the selected range.</p>
+                ) : (
+                  <table className="w-full text-left">
+                    <thead className="border-b border-[#293B55] text-[#94A3B8]">
+                      <tr>
+                        <th className="py-2 pr-4">Service</th>
+                        <th className="py-2 pr-4">Method &amp; Route</th>
+                        <th className="py-2 pr-4">Requests (Failed)</th>
+                        <th className="py-2 pr-4">Error Rate</th>
+                        <th className="py-2 pr-4">p50 / p95 / p99</th>
+                        <th className="py-2">Last Observed</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#293B55]/50">
+                      {routes.map((rt, idx) => (
+                        <tr key={`${rt.service_name}-${rt.route}-${idx}`} className="hover:bg-[#0B1220]/70">
+                          <td className="py-2 pr-4 font-mono text-cyan-300">{rt.service_name}</td>
+                          <td className="py-2 pr-4 font-mono text-[#F1F5F9]">{rt.http_method} {rt.route}</td>
+                          <td className="py-2 pr-4 font-mono">{rt.total_requests} ({rt.failed_requests})</td>
+                          <td className="py-2 pr-4 font-mono">{rt.error_rate_percentage != null ? `${rt.error_rate_percentage}%` : "N/A"}</td>
+                          <td className="py-2 pr-4 font-mono">
+                            {rt.latency_p95_ms != null
+                              ? `${rt.latency_p50_ms ?? "N/A"} / ${rt.latency_p95_ms} / ${rt.latency_p99_ms ?? "N/A"}ms`
+                              : "NO DATA"}
+                          </td>
+                          <td className="py-2 text-[#94A3B8]">
+                            {rt.last_observed_at ? new Date(rt.last_observed_at).toLocaleString() : "NO DATA"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 )}
               </div>
             )}

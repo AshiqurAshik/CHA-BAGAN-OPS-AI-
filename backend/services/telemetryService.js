@@ -1,5 +1,11 @@
 import { sql } from "../config/neon.js";
-import { getTelemetryConfig } from "../config/otel.js";
+import {
+  getInstrumentedServices,
+  getRouteTelemetry,
+  getSharedServiceTelemetry,
+  getTelemetryConfig,
+  listMonitoredServices,
+} from "./sharedTelemetryService.js";
 
 const diagnostics = {
   accepted: { metrics: 0, logs: 0, traces: 0 },
@@ -100,12 +106,21 @@ function extractMetricRecords(payload) {
         const points = m.sum?.dataPoints || m.gauge?.dataPoints || m.histogram?.dataPoints || [];
         for (const dp of points) {
           const val = dp.asDouble ?? dp.asInt ?? dp.sum ?? null;
+          const dpAttrs = dp.attributes || [];
+          const routeAttr = getAttr(dpAttrs, "http.route") || getAttr(dpAttrs, "route");
+          const methodAttr = getAttr(dpAttrs, "http.method") || getAttr(dpAttrs, "method");
+          const merchantAttr = getAttr(dpAttrs, "merchant_id");
+          const statusAttr = getAttr(dpAttrs, "http.status_code");
           out.push({
             metric_name: m.name,
             value: val,
-            service_name: svcName,
+            service_name: getAttr(dpAttrs, "service.name") || svcName,
             scenario_id: env,
             instance_id: instanceId,
+            ...(routeAttr ? { route: routeAttr } : {}),
+            ...(methodAttr ? { http_method: methodAttr } : {}),
+            ...(merchantAttr ? { merchant_id: merchantAttr } : {}),
+            ...(statusAttr != null ? { status_code: statusAttr } : {}),
             window_start: toIsoUtc(dp.startTimeUnixNano || dp.timeUnixNano),
             window_end: toIsoUtc(dp.timeUnixNano),
           });
@@ -228,6 +243,12 @@ export async function ingestMetrics(payload) {
       identity_resolved: Boolean(serviceId),
       scenario_id: String(item.scenario_id || "LIVE").slice(0, 20),
       instance_id: item.instance_id || "default",
+      ...(item.route ? { route: String(item.route) } : {}),
+      ...(item.http_method ? { http_method: String(item.http_method) } : {}),
+      ...(item.merchant_id ? { merchant_id: String(item.merchant_id) } : {}),
+      ...(item.status_code != null ? { status_code: Number(item.status_code) } : {}),
+      ...(item.unit ? { unit: String(item.unit) } : {}),
+      ...(item.exporter_mode ? { exporter_mode: String(item.exporter_mode) } : {}),
     };
 
     queries.push(
@@ -429,6 +450,7 @@ export async function checkCollectorReachability(overrideEndpoint = null) {
   if (reachable) {
     return {
       status: "CONNECTED",
+      pipeline_mode: process.env.OTEL_ENABLED === "true" ? "OTLP_COLLECTOR" : "COLLECTOR_READY_DIRECT_INGEST",
       identity: "cha-bagan-otel-collector",
       version: "otelcol-contrib v0.114.0",
       endpoint,
@@ -444,11 +466,13 @@ export async function checkCollectorReachability(overrideEndpoint = null) {
 
   return {
     status: "UNAVAILABLE",
+    pipeline_mode: "DEGRADED_DIRECT_INGEST",
+    degraded_mode: true,
     identity: "cha-bagan-otel-collector",
     version: "otelcol-contrib v0.114.0 (not running locally)",
     endpoint,
     health_endpoint: healthEndpoint,
-    reason: "OpenTelemetry Collector endpoint is not reachable",
+    reason: "OpenTelemetry Collector endpoint is not reachable; operating in labelled DEGRADED direct-ingestion mode",
     health_check: "UNAVAILABLE",
     receivers: { otlp_grpc: "UNAVAILABLE", otlp_http: "UNAVAILABLE" },
     pipelines: { metrics: "UNOBSERVABLE", logs: "UNOBSERVABLE", traces: "UNOBSERVABLE" },
@@ -467,10 +491,13 @@ export async function getTelemetryStatus(scenarioId = "LIVE") {
     checkCollectorReachability(),
   ]);
 
+  const instrumented = getInstrumentedServices();
   return {
     scenario_id: scenarioId,
     collector,
+    pipeline_mode: collector.pipeline_mode,
     active_services: svcRows[0]?.cnt ?? 0,
+    instrumented_services: instrumented,
     signals: {
       metrics: { count: mCnt[0].cnt, latest: mCnt[0].latest, status: mCnt[0].cnt > 0 ? "ACTIVE" : "NO_DATA" },
       logs: { count: lCnt[0].cnt, latest: lCnt[0].latest, status: lCnt[0].cnt > 0 ? "ACTIVE" : "NO_DATA" },
@@ -639,40 +666,89 @@ export async function getTelemetryServicesSummary(scenarioId = "LIVE", { range =
   const obsMap = new Map(obsAgg.map((r) => [r.service_id, r]));
   const svcObsMap = new Map(latestSvcObs.map((r) => [r.service_id, r]));
 
+  const instrumentedSet = new Set(getInstrumentedServices());
+  const sharedResults = await Promise.all(
+    services.map((s) =>
+      getSharedServiceTelemetry({
+        serviceId: s.id,
+        serviceName: s.service_name,
+        scenarioId,
+        range,
+        from,
+        to,
+      }).catch(() => null)
+    )
+  );
+  const sharedMap = new Map(sharedResults.filter(Boolean).map((r) => [r.service_id, r]));
+
   return services.map((s) => {
     const m = metMap.get(s.id);
     const l = logMap.get(s.id);
     const sp = spanMap.get(s.id);
     const o = obsMap.get(s.id);
     const so = svcObsMap.get(s.id);
+    const sh = sharedMap.get(s.id);
 
-    const totalReqs = o?.total_requests ?? 0;
-    const failedReqs = o?.failed_requests ?? 0;
-    const calcRps = totalReqs > 0 ? Number((totalReqs / Number(o.window_secs || 1)).toFixed(2)) : null;
-    const calcErr = totalReqs > 0 ? Number(((failedReqs / totalReqs) * 100).toFixed(2)) : null;
-    const calcP95 = o?.p95_latency_ms != null ? Number(Number(o.p95_latency_ms).toFixed(2)) : null;
+    const totalReqs = sh?.requests?.total || o?.total_requests || 0;
+    const failedReqs = sh?.requests?.failed ?? o?.failed_requests ?? 0;
+    const calcRps =
+      o?.total_requests > 0
+        ? Number((o.total_requests / Number(o.window_secs || 1)).toFixed(2))
+        : totalReqs > 0
+        ? Number((totalReqs / Math.max(60, (sh?.timeline?.length || 1) * 60)).toFixed(2))
+        : null;
+    const calcErr =
+      sh?.requests?.error_rate_percentage ??
+      (totalReqs > 0 ? Number(((failedReqs / totalReqs) * 100).toFixed(2)) : null);
+    const calcP50 = sh?.latency?.p50_ms ?? null;
+    const calcP95 = sh?.latency?.p95_ms ?? (o?.p95_latency_ms != null ? Number(Number(o.p95_latency_ms).toFixed(2)) : null);
+    const calcP99 = sh?.latency?.p99_ms ?? null;
 
     const requestRate = calcRps ?? (so ? Number(so.request_rate) : null);
     const errorRate = calcErr ?? (so ? Number(so.error_rate) : null);
+    const latencyP50 = calcP50;
     const latencyP95 = calcP95 ?? (so?.latency_p95 != null ? Number(so.latency_p95) : null);
-    const hasTelemetry = (m?.metric_count || 0) > 0 || (l?.log_count || 0) > 0 || (sp?.span_count || 0) > 0 || totalReqs > 0;
+    const latencyP99 = calcP99;
+
+    const metricCount = m?.metric_count || 0;
+    const logCount = l?.log_count || 0;
+    const spanCount = sp?.span_count || 0;
+    const hasTelemetry = metricCount > 0 || logCount > 0 || spanCount > 0 || totalReqs > 0;
+    const isInstrumented = instrumentedSet.has(s.service_name) || metricCount > 0 || spanCount > 0;
+    const isActivelyReporting = hasTelemetry;
+    const missingSignals = [];
+    if (metricCount === 0 && totalReqs === 0) missingSignals.push("metrics");
+    if (logCount === 0) missingSignals.push("logs");
+    if (spanCount === 0) missingSignals.push("traces");
 
     return {
       id: s.id,
       service_name: s.service_name,
       service_type: s.service_type,
+      registered: true,
+      instrumented: isInstrumented,
+      actively_reporting: isActivelyReporting,
+      missing_signals: missingSignals,
       instance_count: m?.instances?.length || 0,
       instances: m?.instances || [],
-      metric_count: m?.metric_count || 0,
-      log_count: l?.log_count || 0,
-      span_count: sp?.span_count || 0,
+      metric_count: metricCount,
+      log_count: logCount,
+      span_count: spanCount,
+      total_requests: totalReqs,
+      failed_requests: failedReqs,
       request_rate: requestRate,
       error_rate: errorRate,
+      latency_p50: latencyP50,
       latency_p95: latencyP95,
+      latency_p99: latencyP99,
       collection_status: !hasTelemetry ? "NO_DATA" : errorRate > 5 ? "DEGRADED" : "ACTIVE",
       last_observed_at: o?.last_observed_at || l?.last_log_at || so?.observed_at || null,
     };
   });
+}
+
+export async function getTelemetryRoutesSummary(scenarioId = "LIVE", { serviceId = null, range = "all", from = null, to = null } = {}) {
+  return getRouteTelemetry({ serviceId, scenarioId, range, from, to });
 }
 
 export async function getTelemetryServiceDetail(serviceId, { scenarioId = "LIVE", range = "all", from = null, to = null } = {}) {
@@ -680,13 +756,14 @@ export async function getTelemetryServiceDetail(serviceId, { scenarioId = "LIVE"
   const service = summaries.find((s) => s.id === serviceId);
   if (!service) return null;
 
-  const [metrics, logs, traces] = await Promise.all([
+  const [metrics, logs, traces, routes] = await Promise.all([
     queryMetrics({ serviceId, scenarioId, range, from, to, limit: 100, offset: 0 }),
     queryLogs({ serviceId, scenarioId, range, from, to, limit: 50, offset: 0 }),
     queryTraces({ serviceId, scenarioId, limit: 50, offset: 0 }),
+    getRouteTelemetry({ serviceId, scenarioId, range, from, to }),
   ]);
 
-  return { service, metrics, logs, traces };
+  return { service, metrics, logs, traces, routes };
 }
 
 export async function getTelemetryDiagnostics(scenarioId = "LIVE") {

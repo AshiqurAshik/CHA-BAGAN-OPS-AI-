@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { BrainCircuit, CheckCircle2, RefreshCw, ShieldAlert } from "lucide-react";
 import Card from "../components/common/Card";
 import Badge from "../components/common/Badge";
@@ -166,6 +167,71 @@ export default function Investigation() {
             <p className="text-xs text-[#F1F5F9]">{inc.summary}</p>
           </Card>
 
+          {/* Latency Onset & Trace Correlation */}
+          <Card
+            title="Latency Onset &amp; Trace Correlation"
+            subtitle="Baseline vs incident latency progression to identify degradation onset"
+            action={
+              <Badge
+                tone={
+                  evidence?.latency_analysis?.latency_spike_detected
+                    ? "critical"
+                    : evidence?.latency_analysis?.status === "OK"
+                    ? "success"
+                    : "neutral"
+                }
+              >
+                {evidence?.latency_analysis?.status || "NO_DATA"}
+              </Badge>
+            }
+          >
+            <div className="grid gap-3 text-xs sm:grid-cols-4">
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Baseline p95</span>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#F1F5F9]">
+                  {evidence?.latency_analysis?.baseline_p95_ms != null ? `${evidence.latency_analysis.baseline_p95_ms}ms` : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Peak p95</span>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#F4B95F]">
+                  {evidence?.latency_analysis?.peak_p95_ms != null ? `${evidence.latency_analysis.peak_p95_ms}ms` : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Percentiles (p50/p95/p99)</span>
+                <p className="mt-0.5 font-mono font-semibold text-[#F1F5F9]">
+                  {evidence?.latency_analysis?.p95_ms != null
+                    ? `${evidence.latency_analysis.p50_ms ?? "N/A"} / ${evidence.latency_analysis.p95_ms} / ${evidence.latency_analysis.p99_ms ?? "N/A"}ms`
+                    : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Onset Timestamp</span>
+                <p className="mt-0.5 font-mono text-[#36B8D8]">
+                  {evidence?.latency_analysis?.degradation_started_bst || evidence?.latency_analysis?.degradation_started_at || "Not detected"}
+                </p>
+              </div>
+            </div>
+            {evidence?.latency_analysis?.reason && (
+              <p className="mt-2.5 text-xs text-[#94A3B8]">{evidence.latency_analysis.reason}</p>
+            )}
+            {evidence?.correlated_trace_ids?.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-[#94A3B8]">Correlated Traces:</span>
+                {evidence.correlated_trace_ids.slice(0, 5).map((tid) => (
+                  <Link
+                    key={tid}
+                    to={`/telemetry?traceId=${encodeURIComponent(tid)}`}
+                    className="rounded border border-[#36B8D8]/40 bg-[#36B8D8]/10 px-2 py-0.5 font-mono text-[11px] text-[#36B8D8] hover:bg-[#36B8D8]/20"
+                  >
+                    {tid.slice(0, 16)}...
+                  </Link>
+                ))}
+              </div>
+            )}
+          </Card>
+
           <div className="grid gap-6 lg:grid-cols-2">
             <Card
               variant="holographic"
@@ -201,6 +267,26 @@ export default function Investigation() {
                     <div className="rounded-lg border border-[#8D83FF]/35 bg-[#8D83FF]/10 p-3">
                       <span className="font-semibold text-[#A9A1FF]">AI Explanation (Advisory):</span>
                       <p className="mt-1 text-[#F1F5F9]">{attr.ai_proposed.explanation}</p>
+                    </div>
+                  )}
+                  {(evidence?.missing_evidence?.length > 0 || attr.disproved_hypotheses?.length > 0) && (
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="rounded-lg border border-slate-700/50 bg-[#080D16]/70 p-2.5">
+                        <span className="font-semibold text-[#F4B95F]">Missing Telemetry (NOT Disproof)</span>
+                        <p className="mt-1 text-[#94A3B8]">
+                          {evidence?.missing_evidence?.length
+                            ? evidence.missing_evidence.join(", ")
+                            : "None (all signals present)"}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/50 bg-[#080D16]/70 p-2.5">
+                        <span className="font-semibold text-[#36B8D8]">Disproved Hypotheses</span>
+                        <p className="mt-1 text-[#94A3B8]">
+                          {attr.disproved_hypotheses?.length
+                            ? attr.disproved_hypotheses.map((d) => `${d.object_name}.${d.field}: ${d.reason}`).join(" | ")
+                            : "None explicitly disproved"}
+                        </p>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -244,6 +330,71 @@ export default function Investigation() {
               </div>
             </Card>
           </div>
+
+          {/* Latency Onset & Trace Correlation */}
+          <Card
+            title="Latency Onset &amp; Trace Correlation"
+            subtitle="Baseline vs incident latency progression to identify degradation onset"
+            action={
+              <Badge
+                tone={
+                  evidence?.latency_analysis?.latency_spike_detected
+                    ? "critical"
+                    : evidence?.latency_analysis?.status === "OK"
+                    ? "success"
+                    : "neutral"
+                }
+              >
+                {evidence?.latency_analysis?.status || "NO_DATA"}
+              </Badge>
+            }
+          >
+            <div className="grid gap-3 text-xs sm:grid-cols-4">
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Baseline p95</span>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#F1F5F9]">
+                  {evidence?.latency_analysis?.baseline_p95_ms != null ? `${evidence.latency_analysis.baseline_p95_ms}ms` : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Peak p95</span>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#F4B95F]">
+                  {evidence?.latency_analysis?.peak_p95_ms != null ? `${evidence.latency_analysis.peak_p95_ms}ms` : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Percentiles (p50/p95/p99)</span>
+                <p className="mt-0.5 font-mono font-semibold text-[#F1F5F9]">
+                  {evidence?.latency_analysis?.p95_ms != null
+                    ? `${evidence.latency_analysis.p50_ms ?? "N/A"} / ${evidence.latency_analysis.p95_ms} / ${evidence.latency_analysis.p99_ms ?? "N/A"}ms`
+                    : "NO_DATA"}
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                <span className="text-[#94A3B8]">Onset Timestamp</span>
+                <p className="mt-0.5 font-mono text-[#36B8D8]">
+                  {evidence?.latency_analysis?.degradation_started_bst || evidence?.latency_analysis?.degradation_started_at || "Not detected"}
+                </p>
+              </div>
+            </div>
+            {evidence?.latency_analysis?.reason && (
+              <p className="mt-2.5 text-xs text-[#94A3B8]">{evidence.latency_analysis.reason}</p>
+            )}
+            {evidence?.correlated_trace_ids?.length > 0 && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-[#94A3B8]">Correlated Traces:</span>
+                {evidence.correlated_trace_ids.slice(0, 5).map((tid) => (
+                  <Link
+                    key={tid}
+                    to={`/telemetry?traceId=${encodeURIComponent(tid)}`}
+                    className="rounded border border-[#36B8D8]/40 bg-[#36B8D8]/10 px-2 py-0.5 font-mono text-[11px] text-[#36B8D8] hover:bg-[#36B8D8]/20"
+                  >
+                    {tid.slice(0, 16)}...
+                  </Link>
+                ))}
+              </div>
+            )}
+          </Card>
 
           <div className="grid gap-6 lg:grid-cols-2">
             <Card title="Evidence Explorer" subtitle="Inspect collected metrics, logs, traces & config revisions">

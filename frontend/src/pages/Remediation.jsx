@@ -97,6 +97,9 @@ export default function Remediation() {
           target: actionResult.target || rec?.target,
           before: actionResult.outcome.before,
           after: actionResult.outcome.after,
+          telemetry_before: actionResult.outcome.telemetry_before,
+          telemetry_after: actionResult.outcome.telemetry_after,
+          trace_id: actionResult.outcome.trace_id,
         }
       : latestExecuted?.metadata?.before && latestExecuted?.metadata?.after
       ? {
@@ -105,6 +108,9 @@ export default function Remediation() {
           target: latestExecuted.metadata.target,
           before: latestExecuted.metadata.before,
           after: latestExecuted.metadata.after,
+          telemetry_before: latestExecuted.metadata.telemetry_before,
+          telemetry_after: latestExecuted.metadata.telemetry_after,
+          trace_id: latestExecuted.metadata.trace_id,
         }
       : null;
 
@@ -405,11 +411,20 @@ export default function Remediation() {
                     Cluster Action Executed — Incident Moved to VERIFYING
                   </p>
                   {executedOutcome && (
-                    <p className="mt-0.5 font-mono text-[11px] text-emerald-200">
-                      target={executedOutcome.target} • {executedOutcome.before.kind}.{executedOutcome.before.field}:{" "}
-                      <span className="text-rose-300">{String(executedOutcome.before.value)}</span> →{" "}
-                      <span className="text-emerald-300 font-semibold">{String(executedOutcome.after.value)}</span>
-                    </p>
+                    <div className="space-y-1">
+                      <p className="mt-0.5 font-mono text-[11px] text-emerald-200">
+                        target={executedOutcome.target} • {executedOutcome.before.kind}.{executedOutcome.before.field}:{" "}
+                        <span className="text-rose-300">{String(executedOutcome.before.value)}</span> →{" "}
+                        <span className="text-emerald-300 font-semibold">{String(executedOutcome.after.value)}</span>
+                      </p>
+                      {(executedOutcome.telemetry_before || executedOutcome.telemetry_after) && (
+                        <p className="font-mono text-[11px] text-cyan-200">
+                          Telemetry: SLI {executedOutcome.telemetry_before?.sli_percentage ?? "N/A"}% (p95={executedOutcome.telemetry_before?.latency_p95_ms ?? "N/A"}ms)
+                          {" → "}SLI {executedOutcome.telemetry_after?.sli_percentage ?? "N/A"}% (p95={executedOutcome.telemetry_after?.latency_p95_ms ?? "N/A"}ms)
+                          {executedOutcome.trace_id ? ` • trace=${executedOutcome.trace_id.slice(0, 12)}` : ""}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
                 <Button

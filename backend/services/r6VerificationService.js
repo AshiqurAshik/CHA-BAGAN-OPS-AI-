@@ -1,8 +1,11 @@
 import crypto from "node:crypto";
 import { sql } from "../config/neon.js";
 import { R6_CONFIG } from "../config/r6.config.js";
+import { withOtelSpan } from "../config/otel.js";
 import { getIncidentById, inferScenarioFromIncident } from "./r2EvidenceService.js";
+import { computeLatencyPercentiles } from "./sharedTelemetryService.js";
 import { calculateSliAndBudget, classifyObservations, getActiveSloConfig } from "./sloService.js";
+import { evaluateAdvancedSlo } from "./r8SloEvaluationService.js";
 
 /**
  * Pure deterministic hold-period & cause/symptom evaluator.
@@ -14,6 +17,7 @@ export function evaluatePostActionRecovery({
   scenarioId = null,
   objective = 99.9,
   windowDays = 30,
+  latencyObjectiveMs = null,
   holdPeriodSeconds = R6_CONFIG.hold_period,
   causeRemoved = true,
   attemptNumber = 1,
@@ -56,7 +60,23 @@ export function evaluatePostActionRecovery({
   const tailRecovered = tailSli.meets_slo === true;
   const bouncing = overallRecovered && !tailRecovered;
 
-  const symptomResolved = Boolean(overallRecovered && tailRecovered);
+  const latStats = computeLatencyPercentiles(
+    sorted.map((o) => o.latency_ms).filter((v) => v != null)
+  );
+  const tailLatStats = computeLatencyPercentiles(
+    tailObs.map((o) => o.latency_ms).filter((v) => v != null)
+  );
+  const latencyObj =
+    latencyObjectiveMs !== null && Number.isFinite(Number(latencyObjectiveMs))
+      ? Number(latencyObjectiveMs)
+      : null;
+  const latencyRecovered =
+    latencyObj === null
+      ? true
+      : latStats.p95_ms !== null && latStats.p95_ms <= latencyObj &&
+        (tailLatStats.p95_ms === null || tailLatStats.p95_ms <= latencyObj);
+
+  const symptomResolved = Boolean(overallRecovered && tailRecovered && latencyRecovered);
   const verified = Boolean(causeRemoved && symptomResolved);
 
   const improved =
@@ -66,18 +86,24 @@ export function evaluatePostActionRecovery({
 
   let decision = "RECOVERED";
   let nextStatus = "VERIFYING";
-  let reason = "SLO objective met throughout the hold period.";
+  let reason = latencyObj
+    ? `SLO availability (${overallSli.sli_percentage}%) and latency (p95=${latStats.p95_ms}ms <= ${latencyObj}ms) objectives met throughout the hold period.`
+    : "SLO objective met throughout the hold period.";
 
   if (bouncing) {
     decision = "PARTIALLY_RECOVERED";
     nextStatus = attemptNumber >= maxAttempts ? "ESCALATED" : "PLANNING";
     reason = `Bouncing recovery: SLI recovered initially but dropped to ${tailSli.sli_percentage}% before hold period (${holdPeriodSeconds}s) ended.`;
-  } else if (!symptomResolved) {
+  } else if (!overallRecovered || !tailRecovered) {
     decision = causeRemoved ? "CAUSE_REMOVED_SYMPTOM_PERSISTS" : "NOT_RECOVERED";
     nextStatus = attemptNumber >= maxAttempts ? "ESCALATED" : "PLANNING";
     reason = causeRemoved
       ? `Original cause removed, but symptom persists (SLI ${overallSli.sli_percentage}% < ${objective}%).`
       : `Post-action SLI (${overallSli.sli_percentage}%) remains below SLO objective (${objective}%).`;
+  } else if (!latencyRecovered) {
+    decision = causeRemoved ? "CAUSE_REMOVED_SYMPTOM_PERSISTS" : "NOT_RECOVERED";
+    nextStatus = attemptNumber >= maxAttempts ? "ESCALATED" : "PLANNING";
+    reason = `Availability recovered (${overallSli.sli_percentage}%), but post-action latency p95 (${latStats.p95_ms ?? "NO_DATA"}ms) exceeds ${latencyObj}ms objective.`;
   } else if (!causeRemoved) {
     decision = "PARTIALLY_RECOVERED";
     nextStatus = attemptNumber >= maxAttempts ? "ESCALATED" : "PLANNING";
@@ -88,7 +114,10 @@ export function evaluatePostActionRecovery({
     { name: "R5 execution successful", status: "PASS" },
     { name: "Fresh telemetry available", status: "PASS" },
     { name: "Original failure mechanism stopped", status: causeRemoved ? "PASS" : "FAIL" },
-    { name: "User-facing error rate recovered", status: symptomResolved ? "PASS" : "FAIL" },
+    { name: "User-facing error rate recovered", status: overallRecovered && tailRecovered ? "PASS" : "FAIL" },
+    ...(latencyObj !== null
+      ? [{ name: `Latency objective satisfied (<= ${latencyObj}ms)`, status: latencyRecovered ? "PASS" : "FAIL" }]
+      : []),
     { name: "SLO conditions satisfied", status: verified ? "PASS" : "FAIL" },
   ];
 
@@ -102,6 +131,11 @@ export function evaluatePostActionRecovery({
     sli_after: overallSli.sli_percentage,
     error_rate_after: overallSli.error_rate_percentage,
     tail_sli: tailSli.sli_percentage,
+    p50_after_ms: latStats.p50_ms,
+    p95_after_ms: latStats.p95_ms,
+    p99_after_ms: latStats.p99_ms,
+    latency_objective_ms: latencyObj,
+    latency_recovered: latencyRecovered,
     hold_period: holdPeriodSeconds,
     next_status: nextStatus,
     reason,
@@ -238,10 +272,11 @@ export async function generateSimulatedPostActionTelemetry(
 
 export async function verifyIncidentRecovery(
   incidentId,
-  { causeRemoved = true, simulateTelemetry = null } = {}
+  { causeRemoved = true, simulateTelemetry = null, latencyObjectiveMs = null } = {}
 ) {
-  const incident = await getIncidentById(incidentId);
-  if (!incident) return null;
+  return withOtelSpan("r6.verifyIncidentRecovery", { "incident.id": incidentId }, async () => {
+    const incident = await getIncidentById(incidentId);
+    if (!incident) return null;
 
   if (incident.status !== "VERIFYING") {
     return {
@@ -301,15 +336,85 @@ export async function verifyIncidentRecovery(
     [incident.service_id, scenarioId, actionExecutedAt]
   );
 
-  const result = evaluatePostActionRecovery({
-    postActionObservations: postObs,
-    exclusions: config.exclusions,
-    scenarioId,
-    objective: Number(config.objective),
-    windowDays: Number(config.window_days),
-    causeRemoved,
-    attemptNumber,
-  });
+  // R6/R8 compatibility: if no request_observations exist post-action, check R7/R8 metric_series counters after actionExecutedAt
+  const latencyObj =
+    latencyObjectiveMs !== null && Number.isFinite(Number(latencyObjectiveMs))
+      ? Number(latencyObjectiveMs)
+      : null;
+
+  let r8FallbackEval = null;
+  if (postObs.length === 0 && configRow) {
+    const r8Res = await evaluateAdvancedSlo({
+      serviceId: incident.service_id,
+      scenarioId,
+      from: new Date(actionExecutedAt).toISOString(),
+      to: new Date().toISOString(),
+      ...(latencyObj !== null ? { latencyObjectiveMs: latencyObj } : {}),
+      persist: false,
+    }).catch(() => null);
+    if (r8Res && r8Res.overview?.total_requests > 0 && r8Res.overview?.source === "r7_metric_series_1m") {
+      r8FallbackEval = r8Res;
+    }
+  }
+
+  let result;
+  if (postObs.length === 0 && r8FallbackEval) {
+    const totalReq = r8FallbackEval.overview.total_requests;
+    const metricSli = r8FallbackEval.overview.overall_sli;
+    const availMeetsSlo = metricSli !== null && metricSli >= Number(config.objective);
+    const latSlo = r8FallbackEval.latency_slo || {};
+    const latencyRecovered =
+      latencyObj === null ? true : Boolean(latSlo.meets_slo === true);
+    const meetsSlo = availMeetsSlo && latencyRecovered;
+    const verified = Boolean(causeRemoved && meetsSlo);
+    result = {
+      decision: verified ? "RECOVERED" : causeRemoved ? "CAUSE_REMOVED_SYMPTOM_PERSISTS" : "NOT_RECOVERED",
+      outcome: verified ? "recovery_verified" : "not_recovered",
+      cause_removed: causeRemoved,
+      symptom_resolved: meetsSlo,
+      bouncing: false,
+      sli_before: null,
+      sli_after: metricSli,
+      error_rate_after: r8FallbackEval.overview.error_rate_percentage,
+      tail_sli: metricSli,
+      p50_after_ms: latSlo.p50_ms ?? null,
+      p95_after_ms: latSlo.p95_ms ?? null,
+      p99_after_ms: latSlo.p99_ms ?? null,
+      latency_objective_ms: latencyObj,
+      latency_recovered: latencyRecovered,
+      hold_period: R6_CONFIG.hold_period,
+      next_status: verified ? "VERIFYING" : attemptNumber >= R6_CONFIG.max_verification_attempts ? "ESCALATED" : "PLANNING",
+      reason: verified
+        ? latencyObj !== null
+          ? `SLO availability (${metricSli}%) and latency (p95=${latSlo.p95_ms}ms <= ${latencyObj}ms) met across ${totalReq} R7/R8 requests.`
+          : `SLO objective met across ${totalReq} R7/R8 post-action telemetry requests.`
+        : !latencyRecovered
+        ? `R7/R8 availability recovered (${metricSli}%), but latency p95 (${latSlo.p95_ms ?? "NO_DATA"}ms) exceeds ${latencyObj}ms objective.`
+        : `R7/R8 post-action SLI (${metricSli}%) remains below SLO objective (${config.objective}%).`,
+      checks: [
+        { name: "R5 execution successful", status: "PASS" },
+        { name: "Fresh telemetry available", status: "PASS" },
+        { name: "Original failure mechanism stopped", status: causeRemoved ? "PASS" : "FAIL" },
+        { name: "User-facing error rate recovered", status: availMeetsSlo ? "PASS" : "FAIL" },
+        ...(latencyObj !== null
+          ? [{ name: `Latency objective satisfied (<= ${latencyObj}ms)`, status: latencyRecovered ? "PASS" : "FAIL" }]
+          : []),
+        { name: "SLO conditions satisfied", status: verified ? "PASS" : "FAIL" },
+      ],
+      telemetry_source: "r8_metric_series_1m",
+    };
+  } else {
+    result = evaluatePostActionRecovery({
+      postActionObservations: postObs,
+      exclusions: config.exclusions,
+      scenarioId,
+      objective: Number(config.objective),
+      windowDays: Number(config.window_days),
+      latencyObjectiveMs: latencyObj,
+      causeRemoved,
+      attemptNumber,
+    });
+  }
 
   const isInsufficient = result.decision === "INSUFFICIENT_DATA";
   const verificationId = crypto.randomUUID();
@@ -350,6 +455,7 @@ export async function verifyIncidentRecovery(
   );
 
   return record;
+  });
 }
 
 export async function getVerificationState(incidentId) {

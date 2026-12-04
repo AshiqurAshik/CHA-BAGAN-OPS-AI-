@@ -189,6 +189,62 @@ export default function RecoveryPlans() {
             </div>
           )}
 
+          {plan.actions?.telemetry_context && (
+            <Card
+              title="Live Telemetry &amp; Latency Context"
+              subtitle={`Measured at plan generation (${plan.actions.telemetry_context.scenario_id} • ${plan.actions.telemetry_context.source})`}
+              action={
+                <Badge
+                  tone={
+                    plan.actions.telemetry_context.impact_dimension === "BOTH"
+                      ? "critical"
+                      : plan.actions.telemetry_context.impact_dimension === "LATENCY" ||
+                        plan.actions.telemetry_context.impact_dimension === "AVAILABILITY"
+                      ? "warning"
+                      : "success"
+                  }
+                >
+                  Impact: {plan.actions.telemetry_context.impact_dimension}
+                </Badge>
+              }
+            >
+              <div className="grid gap-3 text-xs sm:grid-cols-4">
+                <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                  <span className="text-[#94A3B8]">Availability SLI</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-[#F1F5F9]">
+                    {plan.actions.telemetry_context.sli_percentage != null
+                      ? `${plan.actions.telemetry_context.sli_percentage}%`
+                      : "NO_DATA"}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                  <span className="text-[#94A3B8]">Error Rate</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-[#F16D78]">
+                    {plan.actions.telemetry_context.error_rate_percentage != null
+                      ? `${plan.actions.telemetry_context.error_rate_percentage}%`
+                      : "NO_DATA"}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                  <span className="text-[#94A3B8]">Latency p50 / p95</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-[#F1F5F9]">
+                    {plan.actions.telemetry_context.latency_p95_ms != null
+                      ? `${plan.actions.telemetry_context.latency_p50_ms ?? "N/A"} / ${plan.actions.telemetry_context.latency_p95_ms} ms`
+                      : "NO_DATA"}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-[#080D16]/70 p-2.5">
+                  <span className="text-[#94A3B8]">Latency p99</span>
+                  <p className="mt-0.5 font-mono text-sm font-semibold text-[#F4B95F]">
+                    {plan.actions.telemetry_context.latency_p99_ms != null
+                      ? `${plan.actions.telemetry_context.latency_p99_ms} ms`
+                      : "NO_DATA"}
+                  </p>
+                </div>
+              </div>
+            </Card>
+          )}
+
           {/* Classification Cards */}
           <div className="grid gap-4 sm:grid-cols-3">
             <Card title="Idempotency">

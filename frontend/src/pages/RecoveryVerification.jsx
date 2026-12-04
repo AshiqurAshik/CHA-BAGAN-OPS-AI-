@@ -35,6 +35,7 @@ export default function RecoveryVerification() {
   const [verifying, setVerifying] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [simNotice, setSimNotice] = useState("");
+  const [latencyObjectiveMs, setLatencyObjectiveMs] = useState("");
   const [closing, setClosing] = useState(false);
   const [activeTab, setActiveTab] = useState("control");
   const [showModal, setShowModal] = useState(false);
@@ -95,7 +96,14 @@ export default function RecoveryVerification() {
     setVerifying(true);
     setError(null);
     try {
-      await apiRequest(`/incidents/${selectedId}/verification`, { method: "POST" });
+      const payload = {};
+      if (latencyObjectiveMs && Number(latencyObjectiveMs) > 0) {
+        payload.latency_objective_ms = Number(latencyObjectiveMs);
+      }
+      await apiRequest(`/incidents/${selectedId}/verification`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
       await loadVerification();
     } catch (err) {
       setError(normalizeApiError(err, "R6_VERIFICATION"));
@@ -182,6 +190,15 @@ export default function RecoveryVerification() {
               </option>
             ))}
           </select>
+
+          <input
+            type="number"
+            min="1"
+            placeholder="Latency obj ms (opt)"
+            value={latencyObjectiveMs}
+            onChange={(e) => setLatencyObjectiveMs(e.target.value)}
+            className="w-36 rounded-lg border border-slate-700/60 bg-[#080D16] px-2.5 py-1.5 text-xs text-[#F1F5F9] placeholder:text-[#94A3B8]/50 focus:border-[#36B8D8] focus:outline-none"
+          />
 
           <Button size="sm" variant="secondary" onClick={() => loadVerification()} disabled={loading || verifying}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -351,9 +368,11 @@ export default function RecoveryVerification() {
                   )}
                   <div className="space-y-2">
                     <div className="flex justify-between"><span className="text-[#94A3B8]">SLO Objective</span><span className="font-mono text-[#F1F5F9]">{latest?.slo_objective ?? "N/A"}%</span></div>
-                    <div className="flex justify-between"><span className="text-[#94A3B8]">SLI Before</span><span className="font-mono text-[#F1F5F9]">{latest?.sli_before ?? "INSUFFICIENT DATA"}</span></div>
+                    <div className="flex justify-between"><span className="text-[#94A3B8]">SLI Before (R5)</span><span className="font-mono text-[#F1F5F9]">{exec?.metadata?.telemetry_before?.sli_percentage ?? latest?.sli_before ?? "INSUFFICIENT DATA"}{exec?.metadata?.telemetry_before?.sli_percentage != null ? "%" : ""}</span></div>
                     <div className="flex justify-between"><span className="text-[#94A3B8]">SLI After</span><span className="font-mono text-[#56D6B0]">{latest?.sli_after !== null && latest?.sli_after !== undefined ? `${latest.sli_after}%` : "INSUFFICIENT DATA"}</span></div>
                     <div className="flex justify-between"><span className="text-[#94A3B8]">Error Rate After</span><span className="font-mono text-[#F1F5F9]">{latest?.error_rate_after !== null && latest?.error_rate_after !== undefined ? `${latest.error_rate_after}%` : "INSUFFICIENT DATA"}</span></div>
+                    <div className="flex justify-between"><span className="text-[#94A3B8]">Latency Before (p95)</span><span className="font-mono text-[#F4B95F]">{exec?.metadata?.telemetry_before?.latency_p95_ms != null ? `${exec.metadata.telemetry_before.latency_p95_ms} ms` : "NO DATA"}</span></div>
+                    <div className="flex justify-between"><span className="text-[#94A3B8]">Latency After (p50 / p95 / p99)</span><span className="font-mono text-[#56D6B0]">{latest?.p95_after_ms != null ? `${latest.p50_after_ms ?? "N/A"} / ${latest.p95_after_ms} / ${latest.p99_after_ms ?? "N/A"} ms` : "NO DATA"}</span></div>
                   </div>
                 </div>
               )}

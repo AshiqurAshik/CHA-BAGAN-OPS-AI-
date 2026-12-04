@@ -235,9 +235,15 @@ export async function postVerification(req, res) {
     });
   }
   try {
+    const rawLatObj = req.body?.latency_objective_ms ?? req.query?.latencyObjectiveMs;
+    const latencyObjectiveMs =
+      rawLatObj !== undefined && rawLatObj !== null && rawLatObj !== "" && !Number.isNaN(Number(rawLatObj))
+        ? Math.max(1, Number(rawLatObj))
+        : null;
     const result = await verifyIncidentRecovery(id, {
       causeRemoved: req.body?.cause_removed ?? true,
       simulateTelemetry: req.body?.simulate_telemetry ?? null,
+      latencyObjectiveMs,
     });
     if (!result) {
       return res.status(404).json({

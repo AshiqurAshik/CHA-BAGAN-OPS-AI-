@@ -68,6 +68,7 @@ export default function SloMonitor() {
   const [scenarios, setScenarios] = useState([]);
   const [selectedService, setSelectedService] = useState("");
   const [selectedScenario, setSelectedScenario] = useState(environment);
+  const [latencyObjectiveMs, setLatencyObjectiveMs] = useState("");
   const [data, setData] = useState(null);
   const [serviceTableRows, setServiceTableRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -121,9 +122,12 @@ export default function SloMonitor() {
       }
 
       try {
+        const latQ = latencyObjectiveMs && Number(latencyObjectiveMs) > 0
+          ? `&latencyObjectiveMs=${encodeURIComponent(latencyObjectiveMs)}`
+          : "";
         const path = `/slo/evaluate/${selectedService}?scenarioId=${encodeURIComponent(
           selectedScenario
-        )}`;
+        )}${latQ}`;
         const result = await apiRequest(path, {
           method: persist ? "POST" : "GET",
           signal: externalSignal,
@@ -141,7 +145,7 @@ export default function SloMonitor() {
         }
       }
     },
-    [selectedService, selectedScenario]
+    [selectedService, selectedScenario, latencyObjectiveMs]
   );
 
   useEffect(() => {
@@ -181,14 +185,19 @@ export default function SloMonitor() {
       ? "critical"
       : "warning";
 
+  const latency = data?.latency;
   const chartData = useMemo(
     () =>
       (data?.time_series || []).map((p) => ({
         time: new Date(p.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
         sli: Number(p.sli),
+        p50: p.p50_ms != null ? Number(p.p50_ms) : null,
+        p95: p.p95_ms != null ? Number(p.p95_ms) : null,
+        p99: p.p99_ms != null ? Number(p.p99_ms) : null,
       })),
     [data]
   );
+  const hasLatencyPoints = useMemo(() => chartData.some((c) => c.p95 !== null), [chartData]);
 
   const burnChartData = useMemo(
     () =>
@@ -235,6 +244,18 @@ export default function SloMonitor() {
               ))}
             </select>
           </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#94A3B8]">Latency Target (ms, opt)</label>
+            <input
+              type="number"
+              min="1"
+              placeholder="e.g. 250"
+              value={latencyObjectiveMs}
+              onChange={(e) => setLatencyObjectiveMs(e.target.value)}
+              className="mt-1 w-28 rounded-lg border border-slate-700/60 bg-[#080D16] px-2.5 py-1.5 text-xs text-[#F1F5F9] placeholder:text-[#94A3B8]/50 focus:border-[#36B8D8] focus:outline-none"
+            />
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
@@ -271,7 +292,7 @@ export default function SloMonitor() {
         <Card><p className="text-sm text-[#94A3B8]">No SLO configuration found.</p></Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <StatCard
               label="Current SLI"
               value={sli.sli_percentage !== null ? `${sli.sli_percentage}%` : "Insufficient Data"}
@@ -298,6 +319,23 @@ export default function SloMonitor() {
               tone={budget.status === "exhausted" ? "critical" : budget.status === "warning" ? "warning" : "success"}
             />
             <StatCard
+              label="Latency (p50 / p95 / p99)"
+              value={latency?.p95_ms != null ? `${latency.p95_ms}ms p95` : "No Data"}
+              delta={
+                latency?.p95_ms != null
+                  ? `p50=${latency.p50_ms ?? "N/A"}ms • p99=${latency.p99_ms ?? "N/A"}ms${latency.objective_ms ? ` (obj <=${latency.objective_ms}ms)` : ""}`
+                  : `Source: ${data?.telemetry_source || "NO_DATA"}`
+              }
+              icon={Activity}
+              tone={
+                latency?.status === "BREACHING"
+                  ? "critical"
+                  : latency?.status === "HEALTHY"
+                  ? "success"
+                  : "info"
+              }
+            />
+            <StatCard
               label="Alert Tier"
               value={
                 burn.triggered_tier
@@ -315,6 +353,37 @@ export default function SloMonitor() {
               tone={burn.triggered_tier ? "critical" : "success"}
             />
           </div>
+
+          {/* Separate Latency Trend Chart when duration samples exist */}
+          <Card
+            title="Latency Trend (p50 / p95 / p99)"
+            subtitle={`Measured request latency percentiles (${data?.telemetry_source || "NO_DATA"})`}
+            action={
+              <Badge tone={latency?.status === "BREACHING" ? "critical" : latency?.status === "HEALTHY" ? "success" : "neutral"}>
+                {latency?.status || "NO_DATA"}
+              </Badge>
+            }
+          >
+            {!hasLatencyPoints ? (
+              <div className="flex h-40 items-center justify-center rounded-lg border border-dashed border-slate-700/60 bg-[#080D16]/60 text-xs text-[#94A3B8]">
+                No latency samples available in {selectedScenario} for this service.
+              </div>
+            ) : (
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={chartData}>
+                    <CartesianGrid stroke="rgba(148,163,184,0.12)" strokeDasharray="3 3" />
+                    <XAxis dataKey="time" stroke="#94A3B8" fontSize={10} />
+                    <YAxis stroke="#94A3B8" fontSize={10} unit="ms" />
+                    <Tooltip contentStyle={{ backgroundColor: "#172638", borderColor: "#F4B95F", fontSize: 11, color: "#F1F5F9" }} />
+                    {latency?.objective_ms && <ReferenceLine y={latency.objective_ms} stroke="#F16D78" strokeDasharray="4 4" />}
+                    <Area type="monotone" dataKey="p95" name="p95 ms" stroke="#F4B95F" fill="#F4B95F" fillOpacity={0.18} strokeWidth={2} />
+                    <Area type="monotone" dataKey="p50" name="p50 ms" stroke="#56D6B0" fill="#56D6B0" fillOpacity={0.1} strokeWidth={1.5} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </Card>
 
           {/* SLI Chart + Error Budget Gauge */}
           <div className="grid gap-6 lg:grid-cols-3">

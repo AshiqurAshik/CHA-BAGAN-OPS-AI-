@@ -71,18 +71,29 @@ export default function ServiceTopology({
     return set;
   }, [affectedServiceNames, incidents]);
 
-  const enrichedNodes = useMemo(
-    () =>
-      BASE_NODES.map((n) => {
-        const summary = svcMap.get(n.id) || null;
-        const health = getNodeHealth(n.id, summary, incidents);
-        const openCount = incidents.filter(
-          (i) => i.service_name === n.id && i.status !== "RESOLVED"
-        ).length;
-        return { ...n, summary, health, openCount };
-      }),
-    [svcMap, incidents]
-  );
+  const enrichedNodes = useMemo(() => {
+    const knownMap = new Map(BASE_NODES.map((n) => [n.id, n]));
+    const extraServices = services.filter((s) => s.service_name && !knownMap.has(s.service_name));
+    const combined = [
+      ...BASE_NODES,
+      ...extraServices.map((s, idx) => ({
+        id: s.service_name,
+        label: s.service_name,
+        role: s.service_type || "Service",
+        x: 110 + (idx % 3) * 240,
+        y: 390 + Math.floor(idx / 3) * 70,
+      })),
+    ];
+
+    return combined.map((n) => {
+      const summary = svcMap.get(n.id) || null;
+      const health = getNodeHealth(n.id, summary, incidents);
+      const openCount = incidents.filter(
+        (i) => i.service_name === n.id && i.status !== "RESOLVED"
+      ).length;
+      return { ...n, summary, health, openCount };
+    });
+  }, [svcMap, services, incidents]);
 
   const nodeMap = useMemo(
     () => new Map(enrichedNodes.map((n) => [n.id, n])),
@@ -307,9 +318,11 @@ export default function ServiceTopology({
               </p>
             </div>
             <div className="rounded-lg bg-[#080D16]/70 p-2.5">
-              <span className="text-[11px] text-[#94A3B8]">p95 Latency</span>
-              <p className="mt-0.5 font-mono text-sm font-semibold text-[#F1F5F9]">
-                {selectedNode.summary?.latency_p95 != null ? `${selectedNode.summary.latency_p95}ms` : "N/A"}
+              <span className="text-[11px] text-[#94A3B8]">Latency (p50 / p95 / p99)</span>
+              <p className="mt-0.5 font-mono text-xs font-semibold text-[#F1F5F9]">
+                {selectedNode.summary?.latency_p95 != null
+                  ? `${selectedNode.summary.latency_p50 ?? "N/A"} / ${selectedNode.summary.latency_p95} / ${selectedNode.summary.latency_p99 ?? "N/A"} ms`
+                  : "NO DATA"}
               </p>
             </div>
             <div className="rounded-lg bg-[#080D16]/70 p-2.5">
@@ -321,6 +334,13 @@ export default function ServiceTopology({
           </div>
 
           <div className="space-y-1 border-t border-slate-700/40 pt-3 text-xs text-[#94A3B8]">
+            <p>
+              Pipeline State:{" "}
+              <span className="font-mono text-[#F1F5F9]">
+                {selectedNode.summary?.instrumented ? "Instrumented" : "Uninstrumented"} •{" "}
+                {selectedNode.summary?.actively_reporting ? "Reporting" : "Silent"}
+              </span>
+            </p>
             <p>
               Logs / Spans:{" "}
               <span className="font-mono text-[#F1F5F9]">

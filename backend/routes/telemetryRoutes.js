@@ -4,6 +4,7 @@ import {
   getLogs,
   getMetrics,
   getOperations,
+  getRoutes,
   getServices,
   getStatus,
   getTestResults,
@@ -29,6 +30,7 @@ router.get("/traces", getTraces);
 router.get("/traces/:traceId", getTraces);
 router.get("/services", getServices);
 router.get("/services/:serviceId", getServices);
+router.get("/routes", getRoutes);
 router.get("/tests", getTests);
 router.post("/tests/run", postRunTests);
 router.get("/tests/:testId/results", getTestResults);

@@ -1,4 +1,5 @@
 import { sql } from "../config/neon.js";
+import { analyzeLatencyOnset, getRouteTelemetry } from "./sharedTelemetryService.js";
 
 export function inferScenarioFromIncident(incident) {
   if (incident?.attributed_cause?.scenario_id) {
@@ -114,6 +115,23 @@ export async function collectIncidentEvidence(incident) {
   if (traces.length === 0) missingEvidence.push("trace_spans");
   if (configRevisions.length === 0) missingEvidence.push("config_revisions");
 
+  const effectiveScenario = scenarioId || "LIVE";
+  const [latencyAnalysis, routeTelemetry] = await Promise.all([
+    analyzeLatencyOnset({ serviceId, scenarioId: effectiveScenario, detectedAt: incident.detected_at }).catch(() => ({
+      status: "NO_DATA",
+      latency_spike_detected: false,
+      reason: "Unable to compute latency progression.",
+    })),
+    getRouteTelemetry({ serviceId, scenarioId: effectiveScenario }).catch(() => []),
+  ]);
+
+  const correlatedTraceIds = [
+    ...new Set([
+      ...traces.map((t) => t.trace_id).filter(Boolean),
+      ...logs.map((l) => l.trace_id).filter(Boolean),
+    ]),
+  ];
+
   return {
     scenario_id: scenarioId,
     metrics,
@@ -121,5 +139,19 @@ export async function collectIncidentEvidence(incident) {
     traces,
     config_revisions: configRevisions,
     missing_evidence: missingEvidence,
+    latency_analysis: latencyAnalysis,
+    route_telemetry: routeTelemetry.slice(0, 10),
+    correlated_trace_ids: correlatedTraceIds.slice(0, 20),
+    signal_diagnostics: {
+      metrics_present: metrics.length > 0,
+      logs_present: logs.length > 0,
+      traces_present: traces.length > 0,
+      configs_present: configRevisions.length > 0,
+      latency_present: latencyAnalysis.status === "OK",
+      note:
+        missingEvidence.length > 0
+          ? `Missing telemetry signal(s): ${missingEvidence.join(", ")}. Absence of telemetry is NOT evidence against a hypothesis.`
+          : "All telemetry signals (metrics, logs, traces, configs) present for attribution.",
+    },
   };
 }

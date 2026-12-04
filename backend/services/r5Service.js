@@ -4,7 +4,9 @@ import {
   getSimulatedClusterState,
   resolveTargetForService,
 } from "../adapters/simulatedClusterAdapter.js";
-import { getIncidentById } from "./r2EvidenceService.js";
+import { getActiveOtelContext } from "../config/otel.js";
+import { getIncidentById, inferScenarioFromIncident } from "./r2EvidenceService.js";
+import { captureTelemetrySnapshot } from "./sharedTelemetryService.js";
 import {
   findIdempotencyRecord,
   hashRequestBody,
@@ -293,17 +295,29 @@ async function executeApprovedActionInternal(incidentId, body) {
     executionRecord,
   });
 
+  const scenarioId = inferScenarioFromIncident(incident) || "LIVE";
+  const telemetryBefore = await captureTelemetrySnapshot({
+    serviceId: incident.service_id,
+    serviceName: incident.service_name,
+    scenarioId,
+  }).catch(() => null);
+  const otelCtx = getActiveOtelContext();
+
   const cluster = getSimulatedClusterState();
   const workerResult = await processOutboxJob({
     execution_id: executionId,
     incident_id: incidentId,
     service_id: incident.service_id,
+    service_name: incident.service_name,
+    scenario_id: scenarioId,
     action: body.action,
     target: resolvedTarget,
     new_value: body.new_value ?? defaultSafeValueForResource(exactResource),
     previous_value: cluster[resolvedTarget].value,
     actor: body.actor,
     idempotency_key: body.idempotency_key,
+    telemetry_before: telemetryBefore,
+    trace_id: otelCtx?.traceId || null,
   });
 
   executionRecord.status = workerResult.status;
