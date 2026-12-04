@@ -412,3 +412,29 @@ UNION ALL SELECT 'history_events',       COUNT(*) FROM history_events;
 -- (c) spec er 9 ta record er shob table ache kina
 -- SELECT table_name FROM information_schema.tables
 -- WHERE table_schema = 'public' ORDER BY table_name;
+
+-- 9. R1 Metric Series (Calculated SLO/SLI/Burn-Rate Metrics)
+CREATE TABLE IF NOT EXISTS metric_series (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  metric_name VARCHAR(120) NOT NULL,
+  value NUMERIC(18, 6) NOT NULL,
+  labels JSONB NOT NULL DEFAULT '{}'::jsonb,
+  window_start TIMESTAMPTZ NOT NULL,
+  window_end TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_series_idempotent
+  ON metric_series (metric_name, window_start, window_end, labels);
+
+-- 10. R1 History Events
+CREATE TABLE IF NOT EXISTS history_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  incident_id UUID REFERENCES incidents(id) ON DELETE SET NULL,
+  service_id UUID REFERENCES services(id) ON DELETE SET NULL,
+  event_type VARCHAR(64) NOT NULL,
+  actor VARCHAR(120) NOT NULL DEFAULT 'r1-slo-engine',
+  summary TEXT NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
