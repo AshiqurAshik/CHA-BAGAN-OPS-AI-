@@ -6,6 +6,7 @@ import {
   startAttribution,
   submitHumanReview,
 } from "../services/r2Service.js";
+import { getBlastRadius, runBlastRadiusAssessment } from "../services/r3Service.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_REVIEW_ACTIONS = new Set(["confirm", "correct", "reject"]);
@@ -113,5 +114,39 @@ export async function postHumanReview(req, res) {
   } catch (error) {
     console.error("Error submitting human review:", error.message);
     res.status(500).json({ success: false, message: "Failed to submit human review" });
+  }
+}
+
+export async function postBlastRadius(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await runBlastRadiusAssessment(id, { persist: true });
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error("Error running blast radius:", error.message);
+    res.status(500).json({ success: false, message: "Failed to run blast radius assessment" });
+  }
+}
+
+export async function fetchBlastRadius(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await getBlastRadius(id);
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error("Error fetching blast radius:", error.message);
+    res.status(500).json({ success: false, message: "Failed to fetch blast radius" });
   }
 }
