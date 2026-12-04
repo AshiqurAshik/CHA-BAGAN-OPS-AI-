@@ -96,7 +96,8 @@ export default function SloMonitor() {
           setSelectedScenario(scenList[0]);
         }
         if (svcList.length > 0) {
-          setSelectedService(svcList[0].id);
+          const gw = svcList.find((s) => s.service_name === "gateway-edge");
+          setSelectedService(gw ? gw.id : svcList[0].id);
         } else {
           setLoading(false);
         }
