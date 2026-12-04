@@ -47,13 +47,17 @@ test("R6-T3: Original failure continues -> NOT_RECOVERED", () => {
   assert.equal(res.decision, "NOT_RECOVERED");
 });
 
-test("R6-T4: Missing telemetry -> INSUFFICIENT_DATA", () => {
+test("R6-T4: Missing telemetry -> INSUFFICIENT_DATA without consuming attempt or escalating", () => {
   const res = evaluatePostActionRecovery({
     postActionObservations: [],
     objective: 99.9,
+    attemptNumber: 2,
+    maxAttempts: 2,
   });
   assert.equal(res.decision, "INSUFFICIENT_DATA");
   assert.equal(res.outcome, "insufficient_data");
+  assert.equal(res.attempt_consumed, false);
+  assert.equal(res.next_status, "VERIFYING");
 });
 
 test("R6-T5: Unauthorized role closure -> 403 rejected", async () => {

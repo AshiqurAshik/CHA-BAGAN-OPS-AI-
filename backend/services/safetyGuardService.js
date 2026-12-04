@@ -41,19 +41,26 @@ export function checkExecutionSafetyGuards({
       return {
         allowed: false,
         error: "EMERGENCY_COMMIT_PROTECTED",
-        message: `Execution refused: commit matches emergency pattern (${config.emergency_pattern}).`,
-        detail: { author: recentRevision.author, commit_sha: recentRevision.commit_sha },
+        message: `Execution refused (EMERGENCY_COMMIT_PROTECTED): commit '${recentRevision.commit_sha || "unknown"}' on '${recentRevision.object_name || "target"}' matches emergency pattern (${config.emergency_pattern}); automatic rollback is prohibited.`,
+        detail: { author: recentRevision.author, commit_sha: recentRevision.commit_sha, guard: "emergency_commit" },
       };
     }
 
     if (recentRevision.committed_at) {
       const ageMinutes = (now.getTime() - new Date(recentRevision.committed_at).getTime()) / 60000;
       if (ageMinutes >= 0 && ageMinutes <= config.human_recency_minutes) {
+        const remainingMinutes = Math.max(0, Math.ceil(config.human_recency_minutes - ageMinutes));
         return {
           allowed: false,
           error: "RECENT_HUMAN_CHANGE",
-          message: `Execution refused: human author '${recentRevision.author}' modified target ${Math.round(ageMinutes)}m ago (within ${config.human_recency_minutes}m window).`,
-          detail: { author: recentRevision.author, age_minutes: Math.round(ageMinutes) },
+          message: `Execution refused (RECENT_HUMAN_CHANGE): human author '${recentRevision.author || "unknown"}' modified '${recentRevision.object_name || "target"}' ${Math.round(ageMinutes)}m ago (${remainingMinutes}m remaining until the ${config.human_recency_minutes}m guard window expires).`,
+          detail: {
+            author: recentRevision.author,
+            age_minutes: Math.round(ageMinutes),
+            remaining_minutes: remainingMinutes,
+            window_minutes: config.human_recency_minutes,
+            guard: "human_recency",
+          },
         };
       }
     }

@@ -1,4 +1,5 @@
 import {
+  Activity,
   CheckCircle2,
   ClipboardList,
   LayoutDashboard,
@@ -49,5 +50,12 @@ export const NAVIGATION_ITEMS = [
     path: "/recovery-verification",
     icon: CheckCircle2,
     description: "R6 post-action verification & closure",
+  },
+  {
+    id: "telemetry",
+    label: "Telemetry Center",
+    path: "/telemetry",
+    icon: Activity,
+    description: "R7 OpenTelemetry collection & explorer",
   },
 ];

@@ -8,7 +8,11 @@ import {
 } from "../services/r2Service.js";
 import { getBlastRadius, runBlastRadiusAssessment } from "../services/r3Service.js";
 import { decideRecoveryPlan, generateRecoveryPlan, getRecoveryPlan } from "../services/r4Service.js";
-import { getVerificationState, verifyIncidentRecovery } from "../services/r6VerificationService.js";
+import {
+  generateSimulatedPostActionTelemetry,
+  getVerificationState,
+  verifyIncidentRecovery,
+} from "../services/r6VerificationService.js";
 import { closeIncident, reopenIncident, resumeEscalatedIncident } from "../services/r6ClosureService.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -160,7 +164,9 @@ export async function postRecoveryPlan(req, res) {
     return res.status(400).json({ success: false, message: "Invalid incident ID" });
   }
   try {
-    const plan = await generateRecoveryPlan(id);
+    const plan = await generateRecoveryPlan(id, {
+      force: Boolean(req.body?.force || req.body?.regenerate),
+    });
     if (!plan) {
       return res.status(404).json({ success: false, message: "Incident not found" });
     }
@@ -222,22 +228,99 @@ export async function postRejectRecoveryPlan(req, res) {
 export async function postVerification(req, res) {
   const { id } = req.params;
   if (!isValidUuid(id)) {
-    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+    return res.status(400).json({
+      success: false,
+      message: "Invalid incident ID",
+      error: { code: "INVALID_INCIDENT_ID", message: "Invalid incident ID", stage: "R6_VERIFICATION", incident_id: id },
+    });
   }
   try {
     const result = await verifyIncidentRecovery(id, {
       causeRemoved: req.body?.cause_removed ?? true,
+      simulateTelemetry: req.body?.simulate_telemetry ?? null,
     });
     if (!result) {
-      return res.status(404).json({ success: false, message: "Incident not found" });
+      return res.status(404).json({
+        success: false,
+        message: "Incident not found",
+        error: { code: "INCIDENT_NOT_FOUND", message: "Incident not found", stage: "R6_VERIFICATION", incident_id: id },
+      });
     }
     if (result.error) {
-      return res.status(result.status || 409).json({ success: false, message: result.error });
+      return res.status(result.status || 409).json({
+        success: false,
+        message: result.error,
+        error: {
+          code: result.code || "VERIFICATION_FAILED",
+          message: result.error,
+          stage: "R6_VERIFICATION",
+          incident_id: id,
+        },
+      });
     }
     res.json({ success: true, data: result });
   } catch (error) {
     console.error("Error verifying recovery:", error.message);
-    res.status(500).json({ success: false, message: "Failed to verify recovery" });
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to verify recovery",
+      error: {
+        code: error.code || "VERIFICATION_ERROR",
+        message: error.message || "Failed to verify recovery",
+        stage: "R6_VERIFICATION",
+        incident_id: id,
+      },
+    });
+  }
+}
+
+export async function postSimulatePostActionTelemetry(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid incident ID",
+      error: { code: "INVALID_INCIDENT_ID", message: "Invalid incident ID", stage: "R6_SIMULATED_TELEMETRY", incident_id: id },
+    });
+  }
+  try {
+    const result = await generateSimulatedPostActionTelemetry(id, {
+      health: req.body?.health || "healthy",
+      count: req.body?.count || 50,
+      scenarioId: req.body?.scenario_id || null,
+    });
+    if (!result) {
+      return res.status(404).json({
+        success: false,
+        message: "Incident not found",
+        error: { code: "INCIDENT_NOT_FOUND", message: "Incident not found", stage: "R6_SIMULATED_TELEMETRY", incident_id: id },
+      });
+    }
+    if (result.error) {
+      return res.status(result.status || 409).json({
+        success: false,
+        message: result.error,
+        error: {
+          code: result.code || "SIMULATION_FAILED",
+          message: result.error,
+          stage: "R6_SIMULATED_TELEMETRY",
+          incident_id: id,
+        },
+      });
+    }
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error("Error generating simulated post-action telemetry:", error.message);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to generate simulated post-action telemetry",
+      error: {
+        code: error.code || "SIMULATION_ERROR",
+        message: error.message || "Failed to generate simulated post-action telemetry",
+        stage: "R6_SIMULATED_TELEMETRY",
+        incident_id: id,
+      },
+    });
   }
 }
 

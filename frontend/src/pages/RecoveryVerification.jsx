@@ -5,7 +5,7 @@ import Card from "../components/common/Card";
 import Badge from "../components/common/Badge";
 import Button from "../components/common/Button";
 import Loader from "../components/common/Loader";
-import { apiRequest } from "../utils/api";
+import { apiRequest, normalizeApiError } from "../utils/api";
 
 const TABS = [
   { id: "control", label: "Verification Control" },
@@ -24,11 +24,13 @@ export default function RecoveryVerification() {
   const [verState, setVerState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
+  const [simulating, setSimulating] = useState(false);
+  const [simNotice, setSimNotice] = useState("");
   const [closing, setClosing] = useState(false);
   const [activeTab, setActiveTab] = useState("control");
   const [showModal, setShowModal] = useState(false);
   const [rationale, setRationale] = useState("");
-  const [error, setError] = useState("");
+  const [error, setError] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -44,7 +46,7 @@ export default function RecoveryVerification() {
       })
       .catch((err) => {
         if (active) {
-          setError(err.message);
+          setError(normalizeApiError(err, "R6_INCIDENTS"));
           setLoading(false);
         }
       });
@@ -56,12 +58,16 @@ export default function RecoveryVerification() {
   const loadVerification = useCallback(async () => {
     if (!selectedId) return;
     setLoading(true);
-    setError("");
+    setError(null);
     try {
-      const res = await apiRequest(`/incidents/${selectedId}/verification`);
+      const [res, incRes] = await Promise.all([
+        apiRequest(`/incidents/${selectedId}/verification`),
+        apiRequest("/incidents"),
+      ]);
       setVerState(res);
+      if (incRes) setIncidents(incRes);
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R6_VERIFICATION"));
     } finally {
       setLoading(false);
     }
@@ -74,21 +80,42 @@ export default function RecoveryVerification() {
   async function handleRunVerification() {
     if (!selectedId || verifying) return;
     setVerifying(true);
-    setError("");
+    setError(null);
     try {
       await apiRequest(`/incidents/${selectedId}/verification`, { method: "POST" });
       await loadVerification();
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R6_VERIFICATION"));
     } finally {
       setVerifying(false);
+    }
+  }
+
+  async function handleSimulateTelemetry(health) {
+    if (!selectedId || simulating) return;
+    setSimulating(true);
+    setError(null);
+    setSimNotice("");
+    try {
+      const sim = await apiRequest(`/incidents/${selectedId}/verification/simulate-telemetry`, {
+        method: "POST",
+        body: JSON.stringify({ health, count: 50 }),
+      });
+      setSimNotice(
+        `Simulated telemetry inserted (${sim.inserted_count} ${sim.health} observations in scenario '${sim.scenario_id}').`
+      );
+      await loadVerification();
+    } catch (err) {
+      setError(normalizeApiError(err, "R6_SIMULATED_TELEMETRY"));
+    } finally {
+      setSimulating(false);
     }
   }
 
   async function handleConfirmClose() {
     if (!selectedId || closing || !rationale.trim()) return;
     setClosing(true);
-    setError("");
+    setError(null);
     try {
       await apiRequest(`/incidents/${selectedId}/closure`, {
         method: "POST",
@@ -98,7 +125,7 @@ export default function RecoveryVerification() {
       setRationale("");
       await loadVerification();
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R6_CLOSURE"));
     } finally {
       setClosing(false);
     }
@@ -152,8 +179,18 @@ export default function RecoveryVerification() {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-sm text-rose-300">
-          {error}
+        <div className="rounded-xl border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-sm text-rose-300 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            <span className="rounded bg-[#EF4444]/20 px-2 py-0.5 font-semibold text-rose-200">{error.code}</span>
+            {error.stage && <span className="text-rose-400">Stage: {error.stage}</span>}
+          </div>
+          <p>{error.message}</p>
+        </div>
+      )}
+
+      {simNotice && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <span className="font-mono font-semibold">[SIMULATED TELEMETRY]</span> {simNotice}
         </div>
       )}
 
@@ -231,11 +268,40 @@ export default function RecoveryVerification() {
                     <Badge tone="info">{inc?.status}</Badge>
                   </div>
                   <div className="flex items-center justify-between">
+                    <span className="text-[#94A3B8]">Resolved Scenario</span>
+                    <span className="font-mono text-[#F1F5F9]">{verState?.resolved_scenario || "LIVE"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
                     <span className="text-[#94A3B8]">R6 Eligible</span>
                     <Badge tone={verState?.r6_eligible ? "success" : "warning"}>
                       {verState?.r6_eligible ? "YES" : "NO"}
                     </Badge>
                   </div>
+                  {verState?.r6_eligible && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 space-y-2">
+                      <p className="text-[11px] font-medium text-amber-200">
+                        Demo Helper — Simulated Post-Action Telemetry Generator
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => handleSimulateTelemetry("healthy")}
+                          disabled={simulating || verifying}
+                        >
+                          {simulating ? "Generating..." : "Simulate Healthy Telemetry"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => handleSimulateTelemetry("degraded")}
+                          disabled={simulating || verifying}
+                        >
+                          {simulating ? "Generating..." : "Simulate Degraded Telemetry"}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                   {latest && (
                     <div className="rounded-lg border border-[#293B55] bg-[#0B1220] p-3 space-y-1">
                       <p className="font-semibold text-[#F1F5F9]">Decision: {latest.decision}</p>
@@ -288,7 +354,7 @@ export default function RecoveryVerification() {
             <Card title="Verification Summary">
               <div className="space-y-2 text-xs">
                 <div className="flex justify-between"><span className="text-[#94A3B8]">Latest Decision</span><Badge tone={latest?.decision === "RECOVERED" ? "success" : "warning"}>{latest?.decision || "PENDING"}</Badge></div>
-                <div className="flex justify-between"><span className="text-[#94A3B8]">Attempts</span><span className="font-mono text-[#F1F5F9]">{history.length}</span></div>
+                <div className="flex justify-between"><span className="text-[#94A3B8]">Attempts Consumed</span><span className="font-mono text-[#F1F5F9]">{verState?.attempts_consumed ?? history.length} / {verState?.max_attempts ?? 2}</span></div>
                 <div className="flex justify-between"><span className="text-[#94A3B8]">Verified At</span><span className="font-mono text-[#F1F5F9]">{latest?.verified_at ? new Date(latest.verified_at).toLocaleTimeString() : "N/A"}</span></div>
               </div>
             </Card>

@@ -1,7 +1,7 @@
 import { sql } from "../config/neon.js";
-import { applySimulatedChange } from "../adapters/simulatedClusterAdapter.js";
+import { applySimulatedChange, resolveExactTarget } from "../adapters/simulatedClusterAdapter.js";
 
-const ALLOWLISTED_ACTIONS = new Set([
+export const ALLOWLISTED_ACTIONS = new Set([
   "roll_back",
   "circuit_break",
   "retry_with_backoff",
@@ -50,10 +50,32 @@ export async function processOutboxJob(job) {
     return { status: "already_processed", execution_id };
   }
 
+  // Validate action and exact simulated cluster target before moving incident to EXECUTING
+  if (!ALLOWLISTED_ACTIONS.has(action)) {
+    return {
+      status: "failed",
+      execution_id,
+      error: "UNSUPPORTED_ACTION",
+      message: `Action '${action}' is not in the R5 allowlist.`,
+    };
+  }
+  if (!resolveExactTarget(target)) {
+    return {
+      status: "failed",
+      execution_id,
+      error: "UNKNOWN_TARGET",
+      message: `Target '${target}' does not exist in simulated cluster; execution aborted before state transition.`,
+    };
+  }
+
+  const prevRows = await sql.query(`SELECT status FROM incidents WHERE id = $1 LIMIT 1`, [incident_id]);
+  const previousStatus = prevRows[0]?.status || "AWAITING_APPROVAL";
+
   await sql.query(`UPDATE incidents SET status = 'EXECUTING' WHERE id = $1`, [incident_id]);
 
-  const cmd = createActionCommand({ action, target, newValue: new_value, previousValue: previous_value });
+  let cmd;
   try {
+    cmd = createActionCommand({ action, target, newValue: new_value, previousValue: previous_value });
     const { before, after } = cmd.execute();
     await sql.query(`UPDATE incidents SET status = 'VERIFYING' WHERE id = $1`, [incident_id]);
     await sql.query(
@@ -70,11 +92,15 @@ export async function processOutboxJob(job) {
     return { status: "succeeded", execution_id, before, after };
   } catch (err) {
     try {
-      cmd.undo();
+      cmd?.undo();
     } catch {
       // Compensation failure recorded below
     }
-    await sql.query(`UPDATE incidents SET status = 'ESCALATED' WHERE id = $1`, [incident_id]);
+    try {
+      await sql.query(`UPDATE incidents SET status = 'ESCALATED' WHERE id = $1`, [incident_id]);
+    } catch {
+      await sql.query(`UPDATE incidents SET status = $1 WHERE id = $2`, [previousStatus, incident_id]).catch(() => {});
+    }
     await sql.query(
       `INSERT INTO history_events (incident_id, service_id, event_type, actor, summary, metadata)
        VALUES ($1, $2, 'incident_escalated', $3, $4, $5::jsonb)`,
@@ -83,9 +109,9 @@ export async function processOutboxJob(job) {
         service_id,
         actor,
         `Execution failed and escalated: ${err.message}`,
-        JSON.stringify({ execution_id, action, target, error: err.message, evidence_ids }),
+        JSON.stringify({ execution_id, action, target, error: err.message, previous_status: previousStatus, evidence_ids }),
       ]
-    );
-    return { status: "failed", execution_id, error: err.message };
+    ).catch(() => {});
+    return { status: "failed", execution_id, error: "EXECUTION_FAILED", message: err.message };
   }
 }

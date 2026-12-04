@@ -6,7 +6,7 @@ import {
   setSimulatedTargetState,
 } from "../adapters/simulatedClusterAdapter.js";
 import { checkExecutionSafetyGuards } from "../services/safetyGuardService.js";
-import { createActionCommand } from "../workers/executionWorker.js";
+import { createActionCommand, processOutboxJob } from "../workers/executionWorker.js";
 
 test("R5-T01: Approved roll_back command executes (before=20, after=200) and undo restores 20", () => {
   setSimulatedTargetState("payments-pool", { kind: "DestinationRule", field: "max_connections", value: 20 });
@@ -35,6 +35,8 @@ test("R5-T07: Scenario F — human change 22m ago & emergency commit pattern -> 
   });
   assert.equal(humanGuard.allowed, false);
   assert.equal(humanGuard.error, "RECENT_HUMAN_CHANGE");
+  assert.equal(humanGuard.detail.remaining_minutes, 8);
+  assert.match(humanGuard.message, /8m remaining/);
 
   const emergencyGuard = checkExecutionSafetyGuards({
     recentRevision: { author: "alice@example.com", committed_at: committedAt, message: "EMERGENCY-123" },
@@ -110,4 +112,30 @@ test("R5-T11: Kill switch active refuses execution", () => {
   });
   assert.equal(guard.allowed, false);
   assert.equal(guard.error, "KILL_SWITCH_ACTIVE");
+});
+
+test("R5-T16: processOutboxJob rejects unknown target/action before touching incident status", async () => {
+  const badTargetRes = await processOutboxJob({
+    execution_id: "exec-test-unk",
+    incident_id: "00000000-0000-0000-0000-000000000000",
+    service_id: "00000000-0000-0000-0000-000000000000",
+    action: "roll_back",
+    target: "nonexistent-target",
+    actor: "sre-operator",
+    idempotency_key: "k1",
+  });
+  assert.equal(badTargetRes.status, "failed");
+  assert.equal(badTargetRes.error, "UNKNOWN_TARGET");
+
+  const badActionRes = await processOutboxJob({
+    execution_id: "exec-test-act",
+    incident_id: "00000000-0000-0000-0000-000000000000",
+    service_id: "00000000-0000-0000-0000-000000000000",
+    action: "drop_table",
+    target: "payments-pool",
+    actor: "sre-operator",
+    idempotency_key: "k2",
+  });
+  assert.equal(badActionRes.status, "failed");
+  assert.equal(badActionRes.error, "UNSUPPORTED_ACTION");
 });

@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, ClipboardList, RefreshCw, ShieldAlert } from "lucide-react";
+import { CheckCircle2, ClipboardList, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import Card from "../components/common/Card";
 import Badge from "../components/common/Badge";
 import Button from "../components/common/Button";
 import Loader from "../components/common/Loader";
-import { apiRequest } from "../utils/api";
+import { apiRequest, normalizeApiError } from "../utils/api";
 
 export default function RecoveryPlans() {
   const [incidents, setIncidents] = useState([]);
@@ -12,7 +12,8 @@ export default function RecoveryPlans() {
   const [plan, setPlan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
-  const [error, setError] = useState("");
+  const [resuming, setResuming] = useState(false);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -25,7 +26,7 @@ export default function RecoveryPlans() {
       })
       .catch((err) => {
         if (active) {
-          setError(err.message);
+          setError(normalizeApiError(err, "R4_INCIDENTS"));
           setLoading(false);
         }
       });
@@ -37,12 +38,16 @@ export default function RecoveryPlans() {
   const loadPlan = useCallback(async () => {
     if (!selectedId) return;
     setLoading(true);
-    setError("");
+    setError(null);
     try {
-      const res = await apiRequest(`/incidents/${selectedId}/recovery-plan`);
+      const [res, incList] = await Promise.all([
+        apiRequest(`/incidents/${selectedId}/recovery-plan`),
+        apiRequest("/incidents"),
+      ]);
       setPlan(res);
+      if (incList) setIncidents(incList);
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R4_PLANNING"));
     } finally {
       setLoading(false);
     }
@@ -52,23 +57,51 @@ export default function RecoveryPlans() {
     loadPlan();
   }, [loadPlan]);
 
-  async function handleGenerate() {
+  async function handleGenerate(force = false) {
     if (!selectedId) return;
     setGenerating(true);
-    setError("");
+    setError(null);
     try {
-      const res = await apiRequest(`/incidents/${selectedId}/recovery-plan`, { method: "POST" });
+      const res = await apiRequest(`/incidents/${selectedId}/recovery-plan`, {
+        method: "POST",
+        body: JSON.stringify({ force }),
+      });
       setPlan(res);
+      const incList = await apiRequest("/incidents");
+      if (incList) setIncidents(incList);
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R4_PLANNING"));
     } finally {
       setGenerating(false);
     }
   }
 
+  async function handleResumeAndRegenerate() {
+    if (!selectedId) return;
+    setResuming(true);
+    setError(null);
+    try {
+      await apiRequest(`/incidents/${selectedId}/resume`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "sre-operator", reason: "Resumed in Recovery Planning" }),
+      });
+      const res = await apiRequest(`/incidents/${selectedId}/recovery-plan`, {
+        method: "POST",
+        body: JSON.stringify({ force: true }),
+      });
+      setPlan(res);
+      const incList = await apiRequest("/incidents");
+      if (incList) setIncidents(incList);
+    } catch (err) {
+      setError(normalizeApiError(err, "R4_RESUME"));
+    } finally {
+      setResuming(false);
+    }
+  }
+
   async function handleDecision(action) {
     if (!selectedId) return;
-    setError("");
+    setError(null);
     try {
       const res = await apiRequest(`/incidents/${selectedId}/recovery-plan/${action}`, {
         method: "POST",
@@ -76,13 +109,17 @@ export default function RecoveryPlans() {
       });
       setPlan(res);
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R4_APPROVAL"));
     }
   }
 
+  const selectedIncident = incidents.find((i) => i.id === selectedId) || null;
   const rec = plan?.actions?.recommended;
   const gates = plan?.actions?.safety_gates || [];
   const ladder = plan?.actions?.ladder || [];
+  const isHumanEscalation =
+    rec?.action_type === "WORKFLOW_ACTION" || rec?.action_name === "Escalate to Human";
+  const escalationReason = plan?.actions?.escalation_reason || rec?.reason;
 
   return (
     <div className="space-y-6">
@@ -96,27 +133,44 @@ export default function RecoveryPlans() {
           >
             {incidents.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.incident_code} — {item.service_name || "unknown"} ({item.severity})
+                {item.incident_code} — {item.service_name || "unknown"} ({item.severity} · {item.status})
               </option>
             ))}
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={loadPlan} disabled={loading || generating}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={loadPlan} disabled={loading || generating || resuming}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
-          <Button size="sm" variant="primary" onClick={handleGenerate} disabled={loading || generating || !selectedId}>
-            <ClipboardList className="h-3.5 w-3.5" />
-            {generating ? "Generating..." : "Generate Recovery Plan"}
-          </Button>
+          {selectedIncident?.status === "ESCALATED" && (
+            <Button size="sm" variant="secondary" onClick={handleResumeAndRegenerate} disabled={loading || generating || resuming}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              {resuming ? "Resuming..." : "Resume to Planning"}
+            </Button>
+          )}
+          {plan ? (
+            <Button size="sm" variant="primary" onClick={() => handleGenerate(true)} disabled={loading || generating || resuming || !selectedId}>
+              <ClipboardList className="h-3.5 w-3.5" />
+              {generating ? "Regenerating..." : "Regenerate Plan"}
+            </Button>
+          ) : (
+            <Button size="sm" variant="primary" onClick={() => handleGenerate(false)} disabled={loading || generating || resuming || !selectedId}>
+              <ClipboardList className="h-3.5 w-3.5" />
+              {generating ? "Generating..." : "Generate Recovery Plan"}
+            </Button>
+          )}
         </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          {error}
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            <span className="rounded bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200">{error.code}</span>
+            {error.stage && <span className="text-rose-400">Stage: {error.stage}</span>}
+          </div>
+          <p>{error.message}</p>
         </div>
       )}
 
@@ -128,6 +182,13 @@ export default function RecoveryPlans() {
         </Card>
       ) : (
         <>
+          {isHumanEscalation && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200 space-y-1">
+              <p className="font-semibold text-amber-300">Why "Escalate to Human" Was Chosen</p>
+              <p>{escalationReason}</p>
+            </div>
+          )}
+
           {/* Classification Cards */}
           <div className="grid gap-4 sm:grid-cols-3">
             <Card title="Idempotency">
@@ -198,7 +259,15 @@ export default function RecoveryPlans() {
 
           {/* Action Details & Human Approval */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <Card title={`Recommended Action: ${rec?.action_name}`} subtitle={`Target: ${rec?.target}`}>
+            <Card
+              title={`Recommended Action: ${rec?.action_name}`}
+              subtitle={`Target: ${rec?.target}`}
+              action={
+                <Badge tone={isHumanEscalation ? "warning" : "info"}>
+                  {rec?.action_type || (isHumanEscalation ? "WORKFLOW_ACTION" : "CLUSTER_ACTION")}
+                </Badge>
+              }
+            >
               <div className="space-y-2 text-xs text-slate-300">
                 <p><span className="text-slate-400">Reason:</span> {rec?.reason}</p>
                 <p><span className="text-slate-400">Expected Outcome:</span> {rec?.expected_outcome}</p>

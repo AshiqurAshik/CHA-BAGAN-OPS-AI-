@@ -29,8 +29,9 @@ export function evaluatePostActionRecovery({
       sli_before: sliBefore,
       sli_after: null,
       error_rate_after: null,
-      next_status: attemptNumber >= maxAttempts ? "ESCALATED" : "VERIFYING",
-      reason: "No post-action telemetry available after execution timestamp.",
+      attempt_consumed: false,
+      next_status: "VERIFYING",
+      reason: "No post-action telemetry available after execution timestamp (attempt not consumed; incident stays in VERIFYING).",
       checks: [
         { name: "R5 execution successful", status: "PASS" },
         { name: "Fresh telemetry available", status: "INSUFFICIENT DATA" },
@@ -108,22 +109,155 @@ export function evaluatePostActionRecovery({
   };
 }
 
-export async function verifyIncidentRecovery(incidentId, { causeRemoved = true } = {}) {
+/**
+ * Resolve scenario_id robustly for an incident:
+ * 1) explicit attributed_cause.scenario_id or title tag via inferScenarioFromIncident
+ * 2) seeded/demo request_observations matching the incident's service_id
+ * 3) fallback to 'LIVE'
+ */
+export async function resolveScenarioForIncident(incident) {
+  const explicit = inferScenarioFromIncident(incident);
+  if (explicit) return explicit;
+
+  if (!incident?.service_id) return "LIVE";
+
+  const rows = await sql.query(
+    `SELECT scenario_id, COUNT(*)::int AS cnt
+     FROM request_observations
+     WHERE service_id = $1
+     GROUP BY scenario_id`,
+    [incident.service_id]
+  );
+  const available = new Set(rows.map((r) => r.scenario_id));
+
+  const looksLikeDemo = /demo/i.test(`${incident.title || ""} ${incident.summary || ""}`);
+  if (looksLikeDemo && available.has("DEMO")) return "DEMO";
+
+  const blastScenario = incident?.blast_radius?.scenario_id;
+  if (blastScenario && available.has(blastScenario)) return blastScenario;
+
+  if (available.has("LIVE")) return "LIVE";
+  if (available.has("DEMO")) return "DEMO";
+  if (rows.length > 0) return rows[0].scenario_id;
+
+  return "LIVE";
+}
+
+/**
+ * Clearly labelled simulated post-action telemetry generator for end-to-end R6 demos.
+ * Inserts fresh post-execution request_observations strictly after the R5 action_executed timestamp.
+ */
+export async function generateSimulatedPostActionTelemetry(
+  incidentId,
+  { health = "healthy", count = 50, scenarioId: explicitScenarioId = null } = {}
+) {
+  const incident = await getIncidentById(incidentId);
+  if (!incident) return null;
+
+  const execRows = await sql.query(
+    `SELECT id, created_at FROM history_events
+     WHERE incident_id = $1 AND event_type = 'action_executed'
+     ORDER BY created_at DESC LIMIT 1`,
+    [incidentId]
+  );
+  if (execRows.length === 0 && incident.status !== "VERIFYING") {
+    return {
+      error: "Execute an R5 cluster action (moving incident to VERIFYING) before generating simulated post-action telemetry.",
+      code: "SIMULATION_REQUIRES_EXECUTED_ACTION",
+      status: 409,
+    };
+  }
+
+  const normalizedHealth = ["healthy", "degraded", "bouncing"].includes(String(health).toLowerCase())
+    ? String(health).toLowerCase()
+    : "healthy";
+  const sampleCount = Math.min(Math.max(Number(count) || 50, 10), 200);
+  const scenarioId = explicitScenarioId || (await resolveScenarioForIncident(incident));
+
+  const actionExecutedAt = execRows[0]?.created_at || incident.detected_at || new Date();
+  const baseMs = Math.max(Date.now(), new Date(actionExecutedAt).getTime() + 1000);
+  const route =
+    incident.blast_radius?.affected_routes?.[0]?.route ||
+    `/v1/${String(incident.service_name || "service").replace(/-service$|-api$/, "")}/health`;
+  const tag = Date.now();
+
+  const requestIds = [];
+  const outcomes = [];
+  const latencies = [];
+  const timestamps = [];
+
+  for (let i = 0; i < sampleCount; i++) {
+    requestIds.push(`SIM-POST-${incident.incident_code || incidentId.slice(0, 8)}-${tag}-${i}`);
+    let isError = false;
+    if (normalizedHealth === "degraded") {
+      isError = i % 7 === 0; // ~14.3% failure rate, breaches 99.9% SLO
+    } else if (normalizedHealth === "bouncing") {
+      isError = i >= Math.floor(sampleCount * 0.6) && i % 2 === 0;
+    }
+    outcomes.push(isError ? "error" : "success");
+    latencies.push(isError ? 420 + (i % 80) : 35 + (i % 25));
+    timestamps.push(new Date(baseMs + i * 1000).toISOString());
+  }
+
+  await sql.query(
+    `INSERT INTO request_observations
+       (scenario_id, request_id, service_id, route, outcome, attempt_number, is_canary, mesh_rejected, latency_ms, observed_at)
+     SELECT $1, u.req_id, $2, $3, u.outcome, 1, FALSE, FALSE, u.lat, u.ts
+     FROM UNNEST($4::text[], $5::text[], $6::int[], $7::timestamptz[]) AS u(req_id, outcome, lat, ts)
+     ON CONFLICT (scenario_id, request_id) DO NOTHING`,
+    [scenarioId, incident.service_id, route, requestIds, outcomes, latencies, timestamps]
+  );
+
+  const summary = {
+    simulated: true,
+    label: "SIMULATED_POST_ACTION_TELEMETRY",
+    incident_id: incidentId,
+    incident_code: incident.incident_code,
+    service_id: incident.service_id,
+    service_name: incident.service_name,
+    scenario_id: scenarioId,
+    health: normalizedHealth,
+    inserted_count: sampleCount,
+    window_start: timestamps[0],
+    window_end: timestamps[timestamps.length - 1],
+  };
+
+  await sql.query(
+    `INSERT INTO history_events (incident_id, service_id, event_type, actor, summary, metadata)
+     VALUES ($1, $2, 'simulated_telemetry_generated', 'r6-simulated-telemetry', $3, $4::jsonb)`,
+    [
+      incidentId,
+      incident.service_id,
+      `[SIMULATED] Generated ${sampleCount} ${normalizedHealth} post-action observations in scenario '${scenarioId}' for R6 demo verification.`,
+      JSON.stringify(summary),
+    ]
+  );
+
+  return summary;
+}
+
+export async function verifyIncidentRecovery(
+  incidentId,
+  { causeRemoved = true, simulateTelemetry = null } = {}
+) {
   const incident = await getIncidentById(incidentId);
   if (!incident) return null;
 
   if (incident.status !== "VERIFYING") {
     return {
       error: `Incident status is '${incident.status}'; R6 verification requires status 'VERIFYING'.`,
+      code: "INVALID_VERIFICATION_STATUS",
       status: 409,
     };
   }
 
-  const scenarioId = inferScenarioFromIncident(incident);
-  const config = await getActiveSloConfig(incident.service_id);
-  if (!config) {
-    return { error: "Active SLO config not found", status: 404 };
-  }
+  const configRow = await getActiveSloConfig(incident.service_id);
+  const config = configRow || {
+    objective: 99.9,
+    window_days: 30,
+    exclusions: [],
+    is_default_fallback: true,
+  };
 
   const execRows = await sql.query(
     `SELECT id, actor, created_at, metadata FROM history_events
@@ -134,31 +268,38 @@ export async function verifyIncidentRecovery(incidentId, { causeRemoved = true }
   if (execRows.length === 0) {
     return {
       error: "No completed R5 CLUSTER_ACTION execution found for incident (WORKFLOW_ACTION is not eligible for R6).",
+      code: "NO_CLUSTER_EXECUTION",
       status: 409,
     };
+  }
+
+  const scenarioId = await resolveScenarioForIncident(incident);
+  let simInfo = null;
+  if (simulateTelemetry) {
+    const simHealth = typeof simulateTelemetry === "string" ? simulateTelemetry : "healthy";
+    simInfo = await generateSimulatedPostActionTelemetry(incidentId, {
+      health: simHealth,
+      scenarioId,
+    });
   }
 
   const actionExecutedAt = execRows[0].created_at;
   const prevAttempts = await sql.query(
     `SELECT COUNT(*)::int AS cnt FROM history_events
-     WHERE incident_id = $1 AND event_type IN ('recovery_verified', 'verification_failed')`,
+     WHERE incident_id = $1
+       AND event_type IN ('recovery_verified', 'verification_failed')
+       AND COALESCE(metadata->>'decision', '') <> 'INSUFFICIENT_DATA'`,
     [incidentId]
   );
-  const attemptNumber = (prevAttempts[0]?.cnt || 0) + 1;
+  const completedAttempts = prevAttempts[0]?.cnt || 0;
+  const attemptNumber = completedAttempts + 1;
 
-  const postObs = scenarioId
-    ? await sql.query(
-        `SELECT * FROM request_observations
-         WHERE service_id = $1 AND scenario_id = $2 AND observed_at >= $3
-         ORDER BY observed_at ASC`,
-        [incident.service_id, scenarioId, actionExecutedAt]
-      )
-    : await sql.query(
-        `SELECT * FROM request_observations
-         WHERE service_id = $1 AND scenario_id = 'LIVE' AND observed_at >= $2
-         ORDER BY observed_at ASC`,
-        [incident.service_id, actionExecutedAt]
-      );
+  const postObs = await sql.query(
+    `SELECT * FROM request_observations
+     WHERE service_id = $1 AND scenario_id = $2 AND observed_at >= $3
+     ORDER BY observed_at ASC`,
+    [incident.service_id, scenarioId, actionExecutedAt]
+  );
 
   const result = evaluatePostActionRecovery({
     postActionObservations: postObs,
@@ -170,25 +311,39 @@ export async function verifyIncidentRecovery(incidentId, { causeRemoved = true }
     attemptNumber,
   });
 
+  const isInsufficient = result.decision === "INSUFFICIENT_DATA";
   const verificationId = crypto.randomUUID();
   const record = {
     id: verificationId,
     incident_id: incidentId,
     execution_id: execRows[0].id,
-    attempt_number: attemptNumber,
+    scenario_id: scenarioId,
+    attempt_number: isInsufficient ? null : attemptNumber,
+    attempt_consumed: !isInsufficient,
     slo_objective: Number(config.objective),
+    simulated_telemetry_used: Boolean(simInfo),
+    ...(simInfo ? { simulated_telemetry: simInfo } : {}),
     ...result,
     verified_at: new Date().toISOString(),
   };
 
-  await sql.query(`UPDATE incidents SET status = $1 WHERE id = $2`, [result.next_status, incidentId]);
+  if (!isInsufficient) {
+    await sql.query(`UPDATE incidents SET status = $1 WHERE id = $2`, [result.next_status, incidentId]);
+  }
+
+  const eventType = isInsufficient
+    ? "verification_insufficient_data"
+    : result.outcome === "recovery_verified"
+    ? "recovery_verified"
+    : "verification_failed";
+
   await sql.query(
     `INSERT INTO history_events (incident_id, service_id, event_type, actor, summary, metadata)
      VALUES ($1, $2, $3, 'r6-verification-engine', $4, $5::jsonb)`,
     [
       incidentId,
       incident.service_id,
-      result.outcome === "recovery_verified" ? "recovery_verified" : "verification_failed",
+      eventType,
       result.reason,
       JSON.stringify(record),
     ]
@@ -201,6 +356,8 @@ export async function getVerificationState(incidentId) {
   const incident = await getIncidentById(incidentId);
   if (!incident) return null;
 
+  const resolvedScenario = await resolveScenarioForIncident(incident);
+
   const execRows = await sql.query(
     `SELECT id, actor, summary, metadata, created_at FROM history_events
      WHERE incident_id = $1 AND event_type IN ('action_executed', 'human_review_required')
@@ -210,7 +367,7 @@ export async function getVerificationState(incidentId) {
 
   const verRows = await sql.query(
     `SELECT id, event_type, summary, metadata, created_at FROM history_events
-     WHERE incident_id = $1 AND event_type IN ('recovery_verified', 'verification_failed')
+     WHERE incident_id = $1 AND event_type IN ('recovery_verified', 'verification_failed', 'verification_insufficient_data')
      ORDER BY created_at DESC`,
     [incidentId]
   );
@@ -225,12 +382,20 @@ export async function getVerificationState(incidentId) {
   const latestExec = execRows[0] || null;
   const latestVer = verRows[0]?.metadata || null;
   const hasVerifiedRecovery = verRows.some((r) => r.event_type === "recovery_verified");
+  const attemptsConsumed = verRows.filter(
+    (r) =>
+      (r.event_type === "recovery_verified" || r.event_type === "verification_failed") &&
+      r.metadata?.decision !== "INSUFFICIENT_DATA"
+  ).length;
 
   return {
     incident,
+    resolved_scenario: resolvedScenario,
     execution_summary: latestExec,
     r6_eligible: incident.status === "VERIFYING" && latestExec?.metadata?.action !== undefined,
     latest_verification: latestVer,
+    attempts_consumed: attemptsConsumed,
+    max_attempts: R6_CONFIG.max_verification_attempts,
     verification_history: verRows.map((r) => ({ id: r.id, event_type: r.event_type, created_at: r.created_at, ...r.metadata })),
     closure_record: closureRows[0]?.metadata || null,
     closure_eligible: incident.status === "VERIFYING" && hasVerifiedRecovery,

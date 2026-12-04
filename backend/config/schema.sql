@@ -230,18 +230,16 @@ CREATE TRIGGER trg_remediation_plans_updated_at
   BEFORE UPDATE ON remediation_plans
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- Table 11: history_events (spec: History event)
--- spec fields: id, entity_id, event_type, actor, timestamp, note
--- entity_id polymorphic (incident / plan / etc.), tai FK nai.
--- entity_type extra column, kon dhoroner entity bujhte.
+-- Table 11: history_events (R1-R7 unified incident & service audit log)
 CREATE TABLE IF NOT EXISTS history_events (
   id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  entity_id    VARCHAR(100) NOT NULL,
-  entity_type  VARCHAR(30),
-  event_type   VARCHAR(50)  NOT NULL,
-  actor        VARCHAR(200) NOT NULL,
-  event_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-  note         TEXT
+  incident_id  UUID REFERENCES incidents(id) ON DELETE SET NULL,
+  service_id   UUID REFERENCES services(id) ON DELETE SET NULL,
+  event_type   VARCHAR(64) NOT NULL,
+  actor        VARCHAR(120) NOT NULL DEFAULT 'r1-slo-engine',
+  summary      TEXT NOT NULL,
+  metadata     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- ---------------------------------------------------------------
@@ -284,8 +282,10 @@ CREATE INDEX IF NOT EXISTS idx_config_rev_commit
 CREATE INDEX IF NOT EXISTS idx_remediation_incident
   ON remediation_plans (incident_id);
 
-CREATE INDEX IF NOT EXISTS idx_history_entity_time
-  ON history_events (entity_id, event_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_incident_time
+  ON history_events (incident_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_history_event_type_time
+  ON history_events (event_type, created_at DESC);
 
 -- ---------------------------------------------------------------
 -- PART 3: SEED DATA (demo, fictional)
@@ -378,7 +378,24 @@ FROM generate_series(1, 100) AS g
 JOIN services s ON s.service_name = 'payments-api'
 WHERE NOT EXISTS (SELECT 1 FROM request_observations);
 
--- (Notun 6 table e ekhon demo seed nai. Asol fixture import script diye dhukabe.)
+-- 3.6 sample config_revisions (old timestamps so RECENT_HUMAN_CHANGE does not block live demos)
+INSERT INTO config_revisions
+  (scenario_id, repository, path, object_kind, object_name, field,
+   previous_value, current_value, commit_sha, author, committed_at, message, is_emergency)
+SELECT
+  'DEMO', 'cha-bagan/mesh-config', v.path, v.kind, v.obj, v.field,
+  v.prev, v.curr, v.sha, 'sre-demo-seed@cha-bagan.local', NOW() - INTERVAL '3 days',
+  v.msg, FALSE
+FROM (VALUES
+  ('mesh/payments-pool.yaml',        'DestinationRule', 'payments-pool',        'max_connections', '200',  '20',  'seed-rev-001', 'Demo baseline: reduced pool size'),
+  ('mesh/gateway-edge.yaml',         'VirtualService',  'gateway-edge',         'timeout',         '10s',  '5s',  'seed-rev-002', 'Demo baseline: tightened gateway timeout'),
+  ('apps/kyc-service.yaml',          'Deployment',      'kyc-service',          'replicas',        '6',    '3',   'seed-rev-003', 'Demo baseline: scaled down replicas'),
+  ('mesh/ledger-pool.yaml',          'DestinationRule', 'ledger-pool',          'max_connections', '150',  '15',  'seed-rev-004', 'Demo baseline: ledger pool tuning'),
+  ('apps/fx-rates-cache.yaml',       'ConfigMap',       'fx-rates-cache',       'ttl_seconds',     '60',   '5',   'seed-rev-005', 'Demo baseline: reduced cache TTL'),
+  ('mesh/notification-limiter.yaml', 'EnvoyFilter',     'notification-limiter', 'rate_limit_rps',  '100',  '10',  'seed-rev-006', 'Demo baseline: tightened rate limit'),
+  ('apps/settlement-worker.yaml',    'Deployment',      'settlement-worker',    'replicas',        '4',    '1',   'seed-rev-007', 'Demo baseline: reduced batch workers')
+) AS v(path, kind, obj, field, prev, curr, sha, msg)
+WHERE NOT EXISTS (SELECT 1 FROM config_revisions);
 
 -- ---------------------------------------------------------------
 -- PART 4: VERIFY
@@ -426,15 +443,3 @@ CREATE TABLE IF NOT EXISTS metric_series (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_metric_series_idempotent
   ON metric_series (metric_name, window_start, window_end, labels);
-
--- 10. R1 History Events
-CREATE TABLE IF NOT EXISTS history_events (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  incident_id UUID REFERENCES incidents(id) ON DELETE SET NULL,
-  service_id UUID REFERENCES services(id) ON DELETE SET NULL,
-  event_type VARCHAR(64) NOT NULL,
-  actor VARCHAR(120) NOT NULL DEFAULT 'r1-slo-engine',
-  summary TEXT NOT NULL,
-  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);

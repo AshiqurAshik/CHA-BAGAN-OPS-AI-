@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { sql } from "../config/neon.js";
 import { R6_CONFIG } from "../config/r6.config.js";
-import { getIncidentById, inferScenarioFromIncident } from "./r2EvidenceService.js";
+import { getIncidentById } from "./r2EvidenceService.js";
+import { resolveScenarioForIncident } from "./r6VerificationService.js";
 import { evaluateServiceSlo } from "./sloService.js";
 
 async function recordClosureRefusal(incidentId, serviceId, actor, reason) {
@@ -44,7 +45,7 @@ export async function closeIncident(incidentId, { rationale, actor = "sre-operat
     return { status: 400, error: "RATIONALE_REQUIRED", message: "Closure rationale is required." };
   }
 
-  const scenarioId = inferScenarioFromIncident(incident);
+  const scenarioId = await resolveScenarioForIncident(incident);
   const sloEval = await evaluateServiceSlo({ serviceId: incident.service_id, scenarioId, persist: false });
   const consumed = sloEval?.sli?.error_budget?.consumed_failures ?? incident.error_budget_consumed ?? 0;
   const remaining = sloEval?.sli?.error_budget?.remaining_failures ?? incident.error_budget_remaining ?? 0;

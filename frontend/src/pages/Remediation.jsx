@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { ArrowRight, Play, RefreshCw, ShieldAlert } from "lucide-react";
+import { Link, useNavigate } from "react-router-dom";
+import { ArrowRight, CheckCircle2, Play, RefreshCw, RotateCcw, ShieldAlert } from "lucide-react";
 import Card from "../components/common/Card";
 import Badge from "../components/common/Badge";
 import Button from "../components/common/Button";
 import Loader from "../components/common/Loader";
-import { apiRequest } from "../utils/api";
+import { apiRequest, normalizeApiError } from "../utils/api";
 
 export default function Remediation() {
   const navigate = useNavigate();
@@ -16,7 +16,9 @@ export default function Remediation() {
   const [clusterState, setClusterState] = useState(null);
   const [loading, setLoading] = useState(true);
   const [executing, setExecuting] = useState(false);
-  const [error, setError] = useState("");
+  const [busyAction, setBusyAction] = useState("");
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState("");
   const [actionResult, setActionResult] = useState(null);
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export default function Remediation() {
       })
       .catch((err) => {
         if (active) {
-          setError(err.message);
+          setError(normalizeApiError(err, "R5_INCIDENTS"));
           setLoading(false);
         }
       });
@@ -42,20 +44,20 @@ export default function Remediation() {
   const loadData = useCallback(async () => {
     if (!selectedId) return;
     setLoading(true);
-    setError("");
+    setError(null);
     try {
       const [incRes, planRes, actRes, clRes] = await Promise.all([
-        apiRequest("/incidents").catch(() => null),
-        apiRequest(`/incidents/${selectedId}/recovery-plan`).catch(() => null),
-        apiRequest(`/incidents/${selectedId}/actions`).catch(() => []),
-        apiRequest("/simulated-cluster/state").catch(() => null),
+        apiRequest("/incidents"),
+        apiRequest(`/incidents/${selectedId}/recovery-plan`),
+        apiRequest(`/incidents/${selectedId}/actions`),
+        apiRequest("/simulated-cluster/state"),
       ]);
       if (incRes) setIncidents(incRes);
       setPlan(planRes);
       setActions(actRes || []);
       setClusterState(clRes);
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R5_EXECUTION"));
     } finally {
       setLoading(false);
     }
@@ -71,20 +73,61 @@ export default function Remediation() {
     rec?.action_type === "WORKFLOW_ACTION" ||
     rec?.action_name === "Escalate to Human" ||
     rec?.executable === false;
+  const isPending = plan?.approval_state === "PENDING";
   const isApproved = plan?.approval_state === "APPROVED";
+  const isEscalatedStatus = selectedIncident?.status === "ESCALATED";
+  const isBlockedStatus = ["RESOLVED", "ESCALATED", "VERIFYING", "EXECUTING"].includes(
+    selectedIncident?.status
+  );
   const alreadyEscalated =
     isEscalation &&
-    (selectedIncident?.status === "ESCALATED" ||
-      actions.some((a) => a.event_type === "human_review_required"));
-  const canSubmit = Boolean(plan && isApproved && !alreadyEscalated);
+    (isEscalatedStatus || actions.some((a) => a.event_type === "human_review_required"));
+  const canSubmit = Boolean(plan && isApproved && !alreadyEscalated && !isBlockedStatus);
+
+  const latestExecuted = actions.find((a) => a.event_type === "action_executed");
   const executionCompleted =
     !isEscalation &&
     (actionResult?.status === "succeeded" || selectedIncident?.status === "VERIFYING");
 
+  const executedOutcome =
+    actionResult?.outcome?.before && actionResult?.outcome?.after
+      ? {
+          execution_id: actionResult.outcome.execution_id || actionResult.id,
+          action: rec?.action_name,
+          target: actionResult.target || rec?.target,
+          before: actionResult.outcome.before,
+          after: actionResult.outcome.after,
+        }
+      : latestExecuted?.metadata?.before && latestExecuted?.metadata?.after
+      ? {
+          execution_id: latestExecuted.metadata.execution_id || latestExecuted.id,
+          action: latestExecuted.metadata.action,
+          target: latestExecuted.metadata.target,
+          before: latestExecuted.metadata.before,
+          after: latestExecuted.metadata.after,
+        }
+      : null;
+
+  let blockingReason = null;
+  if (plan) {
+    if (isEscalatedStatus) {
+      blockingReason = "Incident is currently ESCALATED. Use 'Resume to Planning' below to re-enter R4/R5.";
+    } else if (selectedIncident?.status === "RESOLVED") {
+      blockingReason = "Incident is RESOLVED; no further R5 actions can execute unless reopened.";
+    } else if (selectedIncident?.status === "VERIFYING") {
+      blockingReason = "Cluster action already completed; proceed to R6 Recovery Verification.";
+    } else if (!isApproved) {
+      blockingReason = `APPROVAL_REQUIRED: Plan approval_state is '${plan.approval_state}'. Approve the plan before R5 execution.`;
+    } else if (alreadyEscalated) {
+      blockingReason = "Human escalation already recorded for this workflow plan.";
+    }
+  }
+
   async function handleExecute() {
     if (!selectedId || !plan || !canSubmit) return;
     setExecuting(true);
-    setError("");
+    setError(null);
+    setNotice("");
     setActionResult(null);
     try {
       const actionSlug = String(rec?.action_name || "roll_back")
@@ -107,9 +150,89 @@ export default function Remediation() {
       setActionResult(res);
       await loadData();
     } catch (err) {
-      setError(err.message);
+      setError(normalizeApiError(err, "R5_EXECUTION"));
     } finally {
       setExecuting(false);
+    }
+  }
+
+  async function handleApprovePlan() {
+    if (!selectedId || busyAction) return;
+    setBusyAction("approve");
+    setError(null);
+    setNotice("");
+    try {
+      await apiRequest(`/incidents/${selectedId}/recovery-plan/approve`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "sre-operator" }),
+      });
+      setNotice("Recovery plan approved. Ready to execute in R5.");
+      await loadData();
+    } catch (err) {
+      setError(normalizeApiError(err, "R4_APPROVAL"));
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function handleRegeneratePlan() {
+    if (!selectedId || busyAction) return;
+    setBusyAction("regenerate");
+    setError(null);
+    setNotice("");
+    try {
+      await apiRequest(`/incidents/${selectedId}/recovery-plan`, {
+        method: "POST",
+        body: JSON.stringify({ force: true }),
+      });
+      setNotice("Fresh R4 recovery plan generated.");
+      await loadData();
+    } catch (err) {
+      setError(normalizeApiError(err, "R4_PLANNING"));
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function handleResumeIncident() {
+    if (!selectedId || busyAction) return;
+    setBusyAction("resume");
+    setError(null);
+    setNotice("");
+    try {
+      await apiRequest(`/incidents/${selectedId}/resume`, {
+        method: "POST",
+        body: JSON.stringify({ actor: "sre-operator", reason: "Resumed from R5 UI for remediation" }),
+      });
+      await apiRequest(`/incidents/${selectedId}/recovery-plan`, {
+        method: "POST",
+        body: JSON.stringify({ force: true }),
+      });
+      setNotice("Incident resumed to PLANNING and fresh R4 recovery plan generated.");
+      await loadData();
+    } catch (err) {
+      setError(normalizeApiError(err, "R5_RESUME"));
+    } finally {
+      setBusyAction("");
+    }
+  }
+
+  async function handleDemoReset() {
+    if (busyAction) return;
+    setBusyAction("reset");
+    setError(null);
+    setNotice("");
+    setActionResult(null);
+    try {
+      const res = await apiRequest("/demo/reset", { method: "POST" });
+      setNotice(
+        `[DEMO ONLY] Reset ${res.reset_count} incident(s) to PLANNING with fresh PENDING plans and restored default cluster state (audit history preserved).`
+      );
+      await loadData();
+    } catch (err) {
+      setError(normalizeApiError(err, "DEMO_RESET"));
+    } finally {
+      setBusyAction("");
     }
   }
 
@@ -123,6 +246,7 @@ export default function Remediation() {
             onChange={(e) => {
               setSelectedId(e.target.value);
               setActionResult(null);
+              setNotice("");
             }}
             className="mt-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 focus:border-cyan-400 focus:outline-none"
           >
@@ -134,15 +258,36 @@ export default function Remediation() {
           </select>
         </div>
 
-        <Button size="sm" variant="secondary" onClick={loadData} disabled={loading || executing}>
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="secondary" onClick={handleDemoReset} disabled={loading || executing || Boolean(busyAction)}>
+            <RotateCcw className="h-3.5 w-3.5" />
+            {busyAction === "reset" ? "Resetting..." : "Reset Demo (Demo Only)"}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={loadData} disabled={loading || executing || Boolean(busyAction)}>
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
-          {error}
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+            <span className="rounded bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200">{error.code}</span>
+            {error.stage && <span className="text-rose-400">Stage: {error.stage}</span>}
+          </div>
+          <p>{error.message}</p>
+          {error.detail && (
+            <pre className="mt-1 overflow-x-auto rounded bg-slate-950/60 p-2 font-mono text-[11px] text-rose-200">
+              {JSON.stringify(error.detail, null, 2)}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-4 py-2.5 text-xs text-cyan-200">
+          {notice}
         </div>
       )}
 
@@ -153,7 +298,24 @@ export default function Remediation() {
           title="R5 — Remediation Execution"
           subtitle="Executes R4-approved actions or records approved workflow escalations"
           action={
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {isEscalatedStatus && (
+                <Button size="sm" variant="secondary" onClick={handleResumeIncident} disabled={Boolean(busyAction)}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {busyAction === "resume" ? "Resuming..." : "Resume to Planning"}
+                </Button>
+              )}
+              {isPending && !isEscalatedStatus && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={handleApprovePlan}
+                  disabled={Boolean(busyAction) || plan?.actions?.safety_overall === "BLOCKED"}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {busyAction === "approve" ? "Approving..." : "Approve Plan"}
+                </Button>
+              )}
               {isEscalation ? (
                 <Button size="sm" variant="secondary" onClick={handleExecute} disabled={!canSubmit || executing}>
                   <ShieldAlert className="h-3.5 w-3.5" />
@@ -168,7 +330,7 @@ export default function Remediation() {
               {executionCompleted && (
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="primary"
                   onClick={() =>
                     navigate(`/recovery-verification?incidentId=${encodeURIComponent(selectedId)}`, {
                       state: { incidentId: selectedId },
@@ -183,7 +345,17 @@ export default function Remediation() {
           }
         >
           {!plan ? (
-            <p className="text-xs text-slate-400">No R4 recovery plan found for this incident. Generate one in Recovery Planning first.</p>
+            <div className="space-y-2 text-xs text-slate-400">
+              <p>No R4 recovery plan found for this incident.</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" onClick={handleRegeneratePlan} disabled={Boolean(busyAction)}>
+                  Generate Recovery Plan
+                </Button>
+                <Link to="/recovery-planning" className="text-cyan-400 underline">
+                  Go to Recovery Planning
+                </Link>
+              </div>
+            </div>
           ) : (
             <div className="space-y-2 text-xs text-slate-300">
               <div className="flex flex-wrap items-center gap-2">
@@ -195,33 +367,64 @@ export default function Remediation() {
                 <Badge tone={plan.actions?.safety_overall === "PASS" ? "success" : "warning"}>
                   Safety: {plan.actions?.safety_overall}
                 </Badge>
+                {isPending && (
+                  <Link to="/recovery-planning" className="text-cyan-400 underline ml-1">
+                    Review in Recovery Planning
+                  </Link>
+                )}
               </div>
               <p>Target: <span className="font-mono">{rec?.target}</span></p>
-              {isEscalation && (
-                <p className="text-amber-300">
-                  Workflow decision ({rec?.reason}). No simulated cluster mutation will occur.
-                </p>
+              {rec?.reason && <p className="text-slate-400">Plan reason: {rec.reason}</p>}
+              {isEscalation && !isEscalatedStatus && (
+                <div className="flex flex-wrap items-center gap-2 text-amber-300">
+                  <span>Workflow decision ({rec?.reason}). No simulated cluster mutation will occur.</span>
+                  <Button size="sm" variant="ghost" onClick={handleRegeneratePlan} disabled={Boolean(busyAction)}>
+                    Regenerate Plan
+                  </Button>
+                </div>
               )}
-              {!isApproved && (
-                <p className="text-amber-300">
-                  Approval required: R4 plan approval_state is <span className="font-mono">{plan.approval_state}</span> (approve in Recovery Planning first).
-                </p>
+              {blockingReason && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200">
+                  {blockingReason}
+                </div>
               )}
             </div>
           )}
 
-          {actionResult && (
-            <div
-              className={`mt-3 rounded-lg border p-3 text-xs ${
-                actionResult.status === "HUMAN_REVIEW_REQUIRED"
-                  ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
-                  : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-              }`}
-            >
-              Outcome: <span className="font-mono">{actionResult.status}</span>
-              {actionResult.status === "HUMAN_REVIEW_REQUIRED"
-                ? " — Human review recorded; cluster state untouched."
-                : " — Proceed to R6 Recovery Verification to confirm service recovery."}
+          {actionResult?.status === "HUMAN_REVIEW_REQUIRED" && (
+            <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              Outcome: <span className="font-mono">{actionResult.status}</span> — Human review recorded; cluster state untouched.
+            </div>
+          )}
+
+          {executionCompleted && (
+            <div className="mt-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs text-emerald-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-emerald-300">
+                    Cluster Action Executed — Incident Moved to VERIFYING
+                  </p>
+                  {executedOutcome && (
+                    <p className="mt-0.5 font-mono text-[11px] text-emerald-200">
+                      target={executedOutcome.target} • {executedOutcome.before.kind}.{executedOutcome.before.field}:{" "}
+                      <span className="text-rose-300">{String(executedOutcome.before.value)}</span> →{" "}
+                      <span className="text-emerald-300 font-semibold">{String(executedOutcome.after.value)}</span>
+                    </p>
+                  )}
+                </div>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() =>
+                    navigate(`/recovery-verification?incidentId=${encodeURIComponent(selectedId)}`, {
+                      state: { incidentId: selectedId },
+                    })
+                  }
+                >
+                  Continue to Recovery Verification
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </div>
           )}
 
@@ -232,6 +435,11 @@ export default function Remediation() {
                 <div key={a.id} className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/40 px-3 py-2">
                   <div>
                     <span className="text-slate-200">{a.summary}</span>
+                    {a.metadata?.before && a.metadata?.after && (
+                      <p className="mt-0.5 font-mono text-[11px] text-cyan-300">
+                        {a.metadata.target} ({a.metadata.before.field}): {String(a.metadata.before.value)} → {String(a.metadata.after.value)}
+                      </p>
+                    )}
                     <p className="mt-0.5 text-[10px] text-slate-400">
                       {new Date(a.created_at).toLocaleString()}
                     </p>

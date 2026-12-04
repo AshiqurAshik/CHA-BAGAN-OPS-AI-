@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import { sql } from "../config/neon.js";
-import { getSimulatedClusterState, resolveExactTarget } from "../adapters/simulatedClusterAdapter.js";
+import {
+  getSimulatedClusterState,
+  resolveTargetForService,
+} from "../adapters/simulatedClusterAdapter.js";
 import { getIncidentById } from "./r2EvidenceService.js";
 import {
   findIdempotencyRecord,
@@ -8,13 +11,14 @@ import {
   saveIdempotencyRecord,
 } from "./idempotencyService.js";
 import { checkExecutionSafetyGuards } from "./safetyGuardService.js";
-import { processOutboxJob } from "../workers/executionWorker.js";
+import { ALLOWLISTED_ACTIONS, processOutboxJob } from "../workers/executionWorker.js";
 
 const AUTHORIZED_ACTORS = new Set(["human", "sre-operator", "auto-agent"]);
 const inflightKeys = new Map();
 
 function defaultSafeValueForResource(resource) {
   if (!resource) return undefined;
+  if (resource.safe_default !== undefined) return resource.safe_default;
   if (resource.kind === "DestinationRule") return 200;
   if (resource.kind === "VirtualService") return "10s";
   if (resource.kind === "Deployment") return 6;
@@ -65,15 +69,41 @@ async function executeApprovedActionInternal(incidentId, body) {
   }
 
   const isWorkflowAction = body.action === "escalate_to_human";
+  const clusterKeys = Object.keys(getSimulatedClusterState());
 
-  // Step 2b: Exact simulated target resolution for CLUSTER_ACTION (no substitution allowed)
-  const exactResource = !isWorkflowAction ? resolveExactTarget(body.target) : null;
+  // Step 2b: Exact simulated target & action resolution for CLUSTER_ACTION (no substitution allowed)
+  if (!isWorkflowAction && !ALLOWLISTED_ACTIONS.has(body.action)) {
+    return {
+      httpStatus: 400,
+      body: {
+        error: "UNSUPPORTED_ACTION",
+        message: `Action '${body.action}' is not in the R5 cluster action allowlist (${[...ALLOWLISTED_ACTIONS].join(", ")}).`,
+      },
+    };
+  }
+
+  const planRecommended = plan.actions?.recommended || null;
+  if (!isWorkflowAction && planRecommended?.action_type === "CLUSTER_ACTION" && planRecommended?.target && !resolveTargetForService(planRecommended.target)) {
+    return {
+      httpStatus: 404,
+      body: {
+        error: "UNKNOWN_TARGET",
+        message: `Unknown target '${planRecommended.target}' on recovery plan '${plan.id}'. Valid simulated cluster targets: ${clusterKeys.join(", ")} (no substitution allowed).`,
+      },
+    };
+  }
+
+  const exactResource = !isWorkflowAction ? resolveTargetForService(body.target) : null;
   if (!isWorkflowAction && !exactResource) {
     return {
       httpStatus: 404,
-      body: { error: "UNKNOWN_TARGET", message: `Unknown target '${body.target}' (no substitution allowed)` },
+      body: {
+        error: "UNKNOWN_TARGET",
+        message: `Unknown target '${body.target}'. Valid simulated cluster targets: ${clusterKeys.join(", ")} (no substitution allowed).`,
+      },
     };
   }
+  const resolvedTarget = exactResource?.target || body.target;
 
   // Step 3: Idempotency check
   const reqHash = hashRequestBody(body);
@@ -108,7 +138,7 @@ async function executeApprovedActionInternal(incidentId, body) {
       httpStatus: 409,
       body: {
         error: "APPROVAL_REQUIRED",
-        message: "Execution refused: R4 recovery plan is not approved.",
+        message: `Execution refused (APPROVAL_REQUIRED): R4 recovery plan '${plan.id}' has approval_state '${plan.approval_state}' and must be 'APPROVED' before execution.`,
         detail: { required_role: "sre-operator", current_approval_state: plan.approval_state, state_preserved: true },
       },
     };
@@ -201,23 +231,36 @@ async function executeApprovedActionInternal(incidentId, body) {
   }
 
   // State precondition check (runs after idempotency so replays still succeed after VERIFYING/RESOLVED)
-  if (incident.status === "RESOLVED" || incident.status === "ESCALATED" || incident.status === "VERIFYING") {
+  if (
+    incident.status === "RESOLVED" ||
+    incident.status === "ESCALATED" ||
+    incident.status === "VERIFYING" ||
+    incident.status === "EXECUTING"
+  ) {
     return {
       httpStatus: 409,
       body: {
         error: "INVALID_TRANSITION",
-        message: `Cannot execute cluster action while incident is in '${incident.status}' status.`,
+        message: `Invalid lifecycle transition (INVALID_TRANSITION): cannot execute cluster action while incident is in '${incident.status}' status. Incident must be in a pre-execution status to transition EXECUTING -> VERIFYING.`,
         detail: { current_status: incident.status },
       },
     };
   }
 
   // Step 5: Safety guards
+  const lookupNames = [...new Set([resolvedTarget, incident.service_name].filter(Boolean))];
   const revRows = await sql.query(
-    `SELECT * FROM config_revisions WHERE object_name = $1 ORDER BY committed_at DESC LIMIT 1`,
-    [body.target]
+    `SELECT * FROM config_revisions WHERE object_name = ANY($1::text[]) ORDER BY committed_at DESC LIMIT 1`,
+    [lookupNames]
   );
-  const guard = checkExecutionSafetyGuards({ recentRevision: revRows[0] || null });
+  const execCountRows = await sql.query(
+    `SELECT COUNT(*)::int AS cnt FROM history_events WHERE incident_id = $1 AND event_type = 'action_executed'`,
+    [incidentId]
+  );
+  const guard = checkExecutionSafetyGuards({
+    recentRevision: revRows[0] || null,
+    executedCountForIncident: execCountRows[0]?.cnt || 0,
+  });
   if (!guard.allowed) {
     await sql.query(
       `INSERT INTO history_events (incident_id, service_id, event_type, actor, summary, metadata)
@@ -235,6 +278,7 @@ async function executeApprovedActionInternal(incidentId, body) {
     incident_id: incidentId,
     actor: body.actor,
     action_type: "CLUSTER_ACTION",
+    target: resolvedTarget,
     status: "queued",
     idempotency_key: body.idempotency_key,
     created_at: new Date().toISOString(),
@@ -255,15 +299,26 @@ async function executeApprovedActionInternal(incidentId, body) {
     incident_id: incidentId,
     service_id: incident.service_id,
     action: body.action,
-    target: body.target,
+    target: resolvedTarget,
     new_value: body.new_value ?? defaultSafeValueForResource(exactResource),
-    previous_value: cluster[body.target].value,
+    previous_value: cluster[resolvedTarget].value,
     actor: body.actor,
     idempotency_key: body.idempotency_key,
   });
 
   executionRecord.status = workerResult.status;
   executionRecord.outcome = workerResult;
+
+  if (workerResult.status === "failed") {
+    return {
+      httpStatus: 500,
+      body: {
+        error: workerResult.error || "EXECUTION_FAILED",
+        message: workerResult.message || "Execution failed in worker; incident was escalated or restored.",
+        detail: workerResult,
+      },
+    };
+  }
 
   return { httpStatus: 202, body: { success: true, data: executionRecord } };
 }

@@ -9,7 +9,7 @@ import BlastRadius from "../pages/BlastRadius";
 import RecoveryPlans from "../pages/RecoveryPlans";
 import Remediation from "../pages/Remediation";
 import RecoveryVerification from "../pages/RecoveryVerification";
-import Verification from "../pages/Verification";
+import Telemetry from "../pages/Telemetry";
 import AgentControl from "../pages/AgentControl";
 import History from "../pages/History";
 import Settings from "../pages/Settings";
@@ -27,8 +27,9 @@ export default function AppRoutes() {
         <Route path="/recovery-planning" element={<RecoveryPlans />} />
         <Route path="/remediation-execution" element={<Remediation />} />
         <Route path="/recovery-verification" element={<RecoveryVerification />} />
+        <Route path="/telemetry" element={<Telemetry />} />
         <Route path="/remediation" element={<Remediation />} />
-        <Route path="/verification" element={<Verification />} />
+        <Route path="/verification" element={<Navigate to="/recovery-verification" replace />} />
         <Route path="/agent-control" element={<AgentControl />} />
         <Route path="/history" element={<History />} />
         <Route path="/settings" element={<Settings />} />

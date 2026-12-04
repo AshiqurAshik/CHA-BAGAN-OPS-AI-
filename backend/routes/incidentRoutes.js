@@ -18,6 +18,7 @@ import {
   postRejectRecoveryPlan,
   postReopen,
   postResume,
+  postSimulatePostActionTelemetry,
   postVerification,
 } from "../controllers/incidentController.js";
 
@@ -39,6 +40,7 @@ router.get("/:id/recovery-plan/safety", fetchRecoveryPlan);
 router.post("/:id/recovery-plan/approve", postApproveRecoveryPlan);
 router.post("/:id/recovery-plan/reject", postRejectRecoveryPlan);
 router.post("/:id/verification", postVerification);
+router.post("/:id/verification/simulate-telemetry", postSimulatePostActionTelemetry);
 router.get("/:id/verification", fetchVerification);
 router.get("/:id/error-budget", fetchErrorBudget);
 router.get("/:id/escalation-bundle", fetchEscalationBundle);

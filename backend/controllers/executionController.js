@@ -1,5 +1,6 @@
 import { sql } from "../config/neon.js";
-import { getSimulatedClusterState } from "../adapters/simulatedClusterAdapter.js";
+import { getSimulatedClusterState, resetSimulatedCluster } from "../adapters/simulatedClusterAdapter.js";
+import { generateRecoveryPlan } from "../services/r4Service.js";
 import { executeApprovedAction, listIncidentActions } from "../services/r5Service.js";
 
 export async function postIncidentAction(req, res) {
@@ -45,12 +46,22 @@ export async function postIncidentAction(req, res) {
 }
 
 export async function getIncidentActions(req, res) {
+  const incidentId = req.params.id;
   try {
-    const rows = await listIncidentActions(req.params.id);
+    const rows = await listIncidentActions(incidentId);
     res.json({ success: true, data: rows });
   } catch (error) {
     console.error("Error listing actions:", error.message);
-    res.status(500).json({ success: false, message: "Failed to list actions" });
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to list actions",
+      error: {
+        code: error.code || "ACTIONS_FETCH_FAILED",
+        message: error.message || "Failed to list actions",
+        stage: "R5_ACTIONS",
+        incident_id: incidentId,
+      },
+    });
   }
 }
 
@@ -78,5 +89,61 @@ export async function getPlatformHistory(_req, res) {
     res.json({ success: true, data: rows });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to fetch platform history" });
+  }
+}
+
+/**
+ * DEMO ONLY: Reset simulated cluster defaults, move ESCALATED / stuck demo incidents
+ * back to PLANNING, and create fresh PENDING recovery plans without deleting history_events.
+ */
+export async function postDemoReset(_req, res) {
+  try {
+    const clusterState = resetSimulatedCluster();
+
+    const stuckIncidents = await sql.query(
+      `SELECT i.id, i.incident_code, i.status, i.service_id
+       FROM incidents i
+       WHERE i.status IN ('ESCALATED', 'EXECUTING', 'AWAITING_APPROVAL', 'VERIFYING', 'PLANNING')
+       ORDER BY i.incident_code ASC`
+    );
+
+    const resetCodes = [];
+    for (const inc of stuckIncidents) {
+      await sql.query(`UPDATE incidents SET status = 'PLANNING' WHERE id = $1`, [inc.id]);
+      await generateRecoveryPlan(inc.id, { force: true, preserveStatus: "PLANNING" });
+      await sql.query(
+        `INSERT INTO history_events (incident_id, service_id, event_type, actor, summary, metadata)
+         VALUES ($1, $2, 'demo_reset', 'demo-reset-controller', $3, $4::jsonb)`,
+        [
+          inc.id,
+          inc.service_id,
+          `[DEMO ONLY] Reset ${inc.incident_code} from ${inc.status} to PLANNING with fresh PENDING plan (history preserved).`,
+          JSON.stringify({ demo_only: true, previous_status: inc.status, new_status: "PLANNING" }),
+        ]
+      );
+      resetCodes.push(inc.incident_code);
+    }
+
+    res.json({
+      success: true,
+      data: {
+        demo_only: true,
+        reset_count: resetCodes.length,
+        incident_codes: resetCodes,
+        history_preserved: true,
+        cluster_state: clusterState,
+      },
+    });
+  } catch (error) {
+    console.error("Error running demo reset:", error.message);
+    res.status(500).json({
+      success: false,
+      message: error.message || "Failed to reset demo state",
+      error: {
+        code: error.code || "DEMO_RESET_FAILED",
+        message: error.message || "Failed to reset demo state",
+        stage: "DEMO_RESET",
+      },
+    });
   }
 }
