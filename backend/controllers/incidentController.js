@@ -7,6 +7,7 @@ import {
   submitHumanReview,
 } from "../services/r2Service.js";
 import { getBlastRadius, runBlastRadiusAssessment } from "../services/r3Service.js";
+import { decideRecoveryPlan, generateRecoveryPlan, getRecoveryPlan } from "../services/r4Service.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_REVIEW_ACTIONS = new Set(["confirm", "correct", "reject"]);
@@ -148,5 +149,70 @@ export async function fetchBlastRadius(req, res) {
   } catch (error) {
     console.error("Error fetching blast radius:", error.message);
     res.status(500).json({ success: false, message: "Failed to fetch blast radius" });
+  }
+}
+
+export async function postRecoveryPlan(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const plan = await generateRecoveryPlan(id);
+    if (!plan) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    res.json({ success: true, data: plan });
+  } catch (error) {
+    console.error("Error generating recovery plan:", error.message);
+    res.status(500).json({ success: false, message: "Failed to generate recovery plan" });
+  }
+}
+
+export async function fetchRecoveryPlan(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const plan = await getRecoveryPlan(id);
+    res.json({ success: true, data: plan });
+  } catch (error) {
+    console.error("Error fetching recovery plan:", error.message);
+    res.status(500).json({ success: false, message: "Failed to fetch recovery plan" });
+  }
+}
+
+export async function postApproveRecoveryPlan(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await decideRecoveryPlan(id, "APPROVED", req.body?.actor || "sre-operator");
+    if (result.error) {
+      return res.status(result.status).json({ success: false, message: result.error });
+    }
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    console.error("Error approving recovery plan:", error.message);
+    res.status(500).json({ success: false, message: "Failed to approve recovery plan" });
+  }
+}
+
+export async function postRejectRecoveryPlan(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await decideRecoveryPlan(id, "REJECTED", req.body?.actor || "sre-operator");
+    if (result.error) {
+      return res.status(result.status).json({ success: false, message: result.error });
+    }
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    console.error("Error rejecting recovery plan:", error.message);
+    res.status(500).json({ success: false, message: "Failed to reject recovery plan" });
   }
 }

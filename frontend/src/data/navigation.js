@@ -1,4 +1,5 @@
 import {
+  ClipboardList,
   LayoutDashboard,
   Search,
   Network,
@@ -25,5 +26,12 @@ export const NAVIGATION_ITEMS = [
     path: "/blast-radius",
     icon: Network,
     description: "R3 impact & severity assessment",
+  },
+  {
+    id: "recovery-planning",
+    label: "Recovery Planning",
+    path: "/recovery-planning",
+    icon: ClipboardList,
+    description: "R4 recovery ladder & safety classification",
   },
 ];

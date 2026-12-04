@@ -23,6 +23,7 @@ export default function AppRoutes() {
         <Route path="/ai-analysis" element={<AIAnalysis />} />
         <Route path="/blast-radius" element={<BlastRadius />} />
         <Route path="/recovery-plans" element={<RecoveryPlans />} />
+        <Route path="/recovery-planning" element={<RecoveryPlans />} />
         <Route path="/remediation" element={<Remediation />} />
         <Route path="/verification" element={<Verification />} />
         <Route path="/agent-control" element={<AgentControl />} />
