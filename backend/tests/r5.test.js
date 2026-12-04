@@ -1,0 +1,82 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  getSimulatedClusterState,
+  setSimulatedTargetFailure,
+  setSimulatedTargetState,
+} from "../adapters/simulatedClusterAdapter.js";
+import { checkExecutionSafetyGuards } from "../services/safetyGuardService.js";
+import { createActionCommand } from "../workers/executionWorker.js";
+
+test("R5-T01: Approved roll_back command executes (before=20, after=200) and undo restores 20", () => {
+  setSimulatedTargetState("payments-pool", { kind: "DestinationRule", field: "max_connections", value: 20 });
+  const cmd = createActionCommand({
+    action: "roll_back",
+    target: "payments-pool",
+    newValue: 200,
+    previousValue: 20,
+  });
+  const { before, after } = cmd.execute();
+  assert.equal(before.value, 20);
+  assert.equal(after.value, 200);
+  assert.equal(getSimulatedClusterState()["payments-pool"].value, 200);
+
+  cmd.undo();
+  assert.equal(getSimulatedClusterState()["payments-pool"].value, 20);
+});
+
+test("R5-T07: Scenario F — human change 22m ago & emergency commit pattern -> refused", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const committedAt = new Date(now.getTime() - 22 * 60 * 1000).toISOString();
+
+  const humanGuard = checkExecutionSafetyGuards({
+    recentRevision: { author: "alice@example.com", committed_at: committedAt, message: "hotfix" },
+    now,
+  });
+  assert.equal(humanGuard.allowed, false);
+  assert.equal(humanGuard.error, "RECENT_HUMAN_CHANGE");
+
+  const emergencyGuard = checkExecutionSafetyGuards({
+    recentRevision: { author: "alice@example.com", committed_at: committedAt, message: "EMERGENCY-123" },
+    now,
+  });
+  assert.equal(emergencyGuard.allowed, false);
+  assert.equal(emergencyGuard.error, "EMERGENCY_COMMIT_PROTECTED");
+});
+
+test("R5-T08: Scenario G — self-healing controller enabled -> refused", () => {
+  const guard = checkExecutionSafetyGuards({ controllerOwner: "argocd" });
+  assert.equal(guard.allowed, false);
+  assert.equal(guard.error, "CONTROLLER_OWNED");
+  assert.equal(guard.detail.controller, "argocd");
+});
+
+test("R5-T09: Target failure throws so worker can compensate and escalate", () => {
+  setSimulatedTargetFailure("payments-pool", true);
+  const cmd = createActionCommand({ action: "roll_back", target: "payments-pool", newValue: 200, previousValue: 20 });
+  assert.throws(() => cmd.execute(), /Simulated cluster failure/);
+  setSimulatedTargetFailure("payments-pool", false);
+});
+
+test("R5-T14: Non-allowlisted action is rejected", () => {
+  assert.throws(() => createActionCommand({ action: "drop_database", target: "payments-pool", newValue: 1 }), /not in the R5 allowlist/);
+});
+
+test("R5-T15: Changing human_recency_minutes changes refusal for 15m-old change", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const committedAt = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
+
+  const strict = checkExecutionSafetyGuards({
+    config: { human_recency_minutes: 30, emergency_pattern: "^EMERGENCY-", max_actions_per_incident: 5, self_heal_controllers: [], kill_switch: false },
+    recentRevision: { author: "bob", committed_at: committedAt, message: "tune" },
+    now,
+  });
+  assert.equal(strict.allowed, false);
+
+  const relaxed = checkExecutionSafetyGuards({
+    config: { human_recency_minutes: 10, emergency_pattern: "^EMERGENCY-", max_actions_per_incident: 5, self_heal_controllers: [], kill_switch: false },
+    recentRevision: { author: "bob", committed_at: committedAt, message: "tune" },
+    now,
+  });
+  assert.equal(relaxed.allowed, true);
+});
