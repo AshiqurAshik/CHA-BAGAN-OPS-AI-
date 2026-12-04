@@ -7,7 +7,11 @@ export async function apiRequest(path, options = {}) {
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.success === false) {
-    throw new Error(json.message || `Request failed (${res.status})`);
+    const msg =
+      (typeof json.error === "object" ? json.error?.message : json.error) ||
+      json.message ||
+      `Request failed (${res.status})`;
+    throw new Error(msg);
   }
   return json.data;
 }

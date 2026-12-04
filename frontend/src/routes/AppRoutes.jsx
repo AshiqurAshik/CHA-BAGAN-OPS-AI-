@@ -8,6 +8,7 @@ import AIAnalysis from "../pages/AIAnalysis";
 import BlastRadius from "../pages/BlastRadius";
 import RecoveryPlans from "../pages/RecoveryPlans";
 import Remediation from "../pages/Remediation";
+import RecoveryVerification from "../pages/RecoveryVerification";
 import Verification from "../pages/Verification";
 import AgentControl from "../pages/AgentControl";
 import History from "../pages/History";
@@ -24,6 +25,8 @@ export default function AppRoutes() {
         <Route path="/blast-radius" element={<BlastRadius />} />
         <Route path="/recovery-plans" element={<RecoveryPlans />} />
         <Route path="/recovery-planning" element={<RecoveryPlans />} />
+        <Route path="/remediation-execution" element={<Remediation />} />
+        <Route path="/recovery-verification" element={<RecoveryVerification />} />
         <Route path="/remediation" element={<Remediation />} />
         <Route path="/verification" element={<Verification />} />
         <Route path="/agent-control" element={<AgentControl />} />

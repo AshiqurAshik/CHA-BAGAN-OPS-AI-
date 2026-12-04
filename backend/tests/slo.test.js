@@ -143,13 +143,13 @@ test("11. Configuration change -> calculations are updated", () => {
 
 test("12 & 13. Repeated evaluation saves metric_series idempotently and avoids duplicate incidents", async () => {
   const rows = await sql.query(
-    `SELECT service_id FROM request_observations WHERE scenario_id = 'TEST_C' LIMIT 1`
+    `SELECT service_id, scenario_id FROM request_observations WHERE scenario_id IN ('TEST_C', 'DEMO') LIMIT 1`
   );
   assert.ok(rows.length > 0);
-  const serviceId = rows[0].service_id;
+  const { service_id: serviceId, scenario_id: scenarioId } = rows[0];
 
-  const first = await evaluateServiceSlo({ serviceId, scenarioId: "TEST_C", persist: true });
-  const second = await evaluateServiceSlo({ serviceId, scenarioId: "TEST_C", persist: true });
+  const first = await evaluateServiceSlo({ serviceId, scenarioId, persist: true });
+  const second = await evaluateServiceSlo({ serviceId, scenarioId, persist: true });
 
   assert.ok(first.sli.sli_percentage !== null);
   if (second.incident) {

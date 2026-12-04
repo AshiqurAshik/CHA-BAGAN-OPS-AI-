@@ -40,3 +40,9 @@ export function applySimulatedChange(target, newValue) {
   clusterState.set(target, after);
   return { before, after };
 }
+
+export function resolveExactTarget(target) {
+  if (!target || typeof target !== "string") return null;
+  const entry = clusterState.get(target);
+  return entry ? { target, ...entry } : null;
+}

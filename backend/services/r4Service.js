@@ -1,4 +1,5 @@
 import { sql } from "../config/neon.js";
+import { resolveExactTarget } from "../adapters/simulatedClusterAdapter.js";
 import { getIncidentById } from "./r2EvidenceService.js";
 
 export const RECOVERY_LADDER = [
@@ -103,12 +104,21 @@ function selectRecommendedAction(incident) {
   const mechanism = incident.attributed_cause?.deterministic_mechanism?.mechanism || null;
   const severity = incident.blast_radius?.severity || incident.severity || "SEV-3";
 
-  if (mechanism === "connection_pool_overflow" || mechanism === "deadline_exceeded") {
+  const candidateTarget =
+    incident.attributed_cause?.validated_attribution?.candidate_change?.object_name ||
+    incident.service_name;
+  const exactResource = resolveExactTarget(candidateTarget);
+
+  if (exactResource && (mechanism === "connection_pool_overflow" || mechanism === "deadline_exceeded")) {
     return {
       ladder_level: 5,
       action_name: "Roll Back",
-      target: incident.attributed_cause?.validated_attribution?.candidate_change?.object_name || incident.service_name,
-      reason: `Mechanism '${mechanism}' indicates a configuration regression; rolling back to previous known-good value.`,
+      action_type: "CLUSTER_ACTION",
+      executable: true,
+      target: exactResource.target,
+      target_kind: exactResource.kind,
+      target_field: exactResource.field,
+      reason: `Mechanism '${mechanism}' indicates a configuration regression on '${exactResource.target}'; rolling back.`,
       idempotency_class: "IDEMPOTENT",
       reversibility_class: "REVERSIBLE",
       undo_procedure: "Re-apply the reverted configuration revision if needed.",
@@ -116,11 +126,15 @@ function selectRecommendedAction(incident) {
     };
   }
 
-  if (mechanism === "mesh_rate_limit_shedding") {
+  if (exactResource && mechanism === "mesh_rate_limit_shedding") {
     return {
       ladder_level: 3,
       action_name: "Circuit-Break",
-      target: incident.service_name,
+      action_type: "CLUSTER_ACTION",
+      executable: true,
+      target: exactResource.target,
+      target_kind: exactResource.kind,
+      target_field: exactResource.field,
       reason: "Mesh-level rate-limit shedding detected; circuit-breaking protects upstream capacity.",
       idempotency_class: "IDEMPOTENT",
       reversibility_class: "REVERSIBLE",
@@ -129,28 +143,21 @@ function selectRecommendedAction(incident) {
     };
   }
 
-  if (severity === "SEV-1" || !mechanism) {
-    return {
-      ladder_level: 7,
-      action_name: "Escalate to Human",
-      target: incident.service_name,
-      reason: "Root cause is unattributed or severity requires operator judgment.",
-      idempotency_class: "IDEMPOTENT",
-      reversibility_class: "REVERSIBLE",
-      undo_procedure: "N/A (human escalation)",
-      expected_outcome: "Operator reviews evidence and selects safe mitigation.",
-    };
-  }
-
   return {
-    ladder_level: 3,
-    action_name: "Circuit-Break",
+    ladder_level: 7,
+    action_name: "Escalate to Human",
+    action_type: "WORKFLOW_ACTION",
+    executable: false,
     target: incident.service_name,
-    reason: "Least-invasive stabilization for localized degradation.",
+    target_kind: null,
+    target_field: null,
+    reason: exactResource
+      ? "Root cause is unattributed or severity requires operator judgment."
+      : `No supported simulated cluster resource exists for '${incident.service_name}'; human escalation required.`,
     idempotency_class: "IDEMPOTENT",
     reversibility_class: "REVERSIBLE",
-    undo_procedure: "Disable circuit-breaker policy.",
-    expected_outcome: "Isolate failing dependency.",
+    undo_procedure: "N/A (human escalation)",
+    expected_outcome: "Operator reviews evidence and selects safe mitigation.",
   };
 }
 

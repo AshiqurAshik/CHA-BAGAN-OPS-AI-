@@ -8,6 +8,8 @@ import {
 } from "../services/r2Service.js";
 import { getBlastRadius, runBlastRadiusAssessment } from "../services/r3Service.js";
 import { decideRecoveryPlan, generateRecoveryPlan, getRecoveryPlan } from "../services/r4Service.js";
+import { getVerificationState, verifyIncidentRecovery } from "../services/r6VerificationService.js";
+import { closeIncident, reopenIncident, resumeEscalatedIncident } from "../services/r6ClosureService.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_REVIEW_ACTIONS = new Set(["confirm", "correct", "reject"]);
@@ -214,5 +216,158 @@ export async function postRejectRecoveryPlan(req, res) {
   } catch (error) {
     console.error("Error rejecting recovery plan:", error.message);
     res.status(500).json({ success: false, message: "Failed to reject recovery plan" });
+  }
+}
+
+export async function postVerification(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await verifyIncidentRecovery(id, {
+      causeRemoved: req.body?.cause_removed ?? true,
+    });
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    if (result.error) {
+      return res.status(result.status || 409).json({ success: false, message: result.error });
+    }
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error("Error verifying recovery:", error.message);
+    res.status(500).json({ success: false, message: "Failed to verify recovery" });
+  }
+}
+
+export async function fetchVerification(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const state = await getVerificationState(id);
+    if (!state) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    res.json({ success: true, data: state });
+  } catch (error) {
+    console.error("Error fetching verification state:", error.message);
+    res.status(500).json({ success: false, message: "Failed to fetch verification state" });
+  }
+}
+
+export async function postClosure(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await closeIncident(id, {
+      rationale: req.body?.rationale,
+      actor: req.user?.username || "sre-operator",
+      role: req.user?.role || "sre-operator",
+    });
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Incident not found" });
+    }
+    if (result.error) {
+      return res.status(result.status || 409).json({
+        success: false,
+        error: { code: result.error, message: result.message, stage: "R6_CLOSURE", incident_id: id },
+      });
+    }
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    console.error("Error closing incident:", error.message);
+    res.status(500).json({ success: false, message: "Failed to close incident" });
+  }
+}
+
+export async function postResume(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await resumeEscalatedIncident(id, {
+      actor: req.user?.username || req.body?.actor || "sre-operator",
+      role: req.user?.role || req.body?.role || "sre-operator",
+      reason: req.body?.reason,
+    });
+    if (!result) return res.status(404).json({ success: false, message: "Incident not found" });
+    if (result.error) return res.status(result.status).json({ success: false, error: { code: result.error, message: result.message } });
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    console.error("Error resuming incident:", error.message);
+    res.status(500).json({ success: false, message: "Failed to resume incident" });
+  }
+}
+
+export async function postReopen(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await reopenIncident(id, {
+      actor: req.user?.username || req.body?.actor || "sre-operator",
+      role: req.user?.role || req.body?.role || "sre-operator",
+      reason: req.body?.reason,
+    });
+    if (!result) return res.status(404).json({ success: false, message: "Incident not found" });
+    if (result.error) return res.status(result.status).json({ success: false, error: { code: result.error, message: result.message } });
+    res.json({ success: true, data: result.data });
+  } catch (error) {
+    console.error("Error reopening incident:", error.message);
+    res.status(500).json({ success: false, message: "Failed to reopen incident" });
+  }
+}
+
+export async function fetchErrorBudget(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const state = await getVerificationState(id);
+    if (!state) return res.status(404).json({ success: false, message: "Incident not found" });
+    res.json({
+      success: true,
+      data: {
+        incident_id: id,
+        error_budget_consumed: state.incident.error_budget_consumed,
+        error_budget_remaining: state.incident.error_budget_remaining,
+        closure_record: state.closure_record,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to fetch error budget" });
+  }
+}
+
+export async function fetchEscalationBundle(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const state = await getVerificationState(id);
+    if (!state) return res.status(404).json({ success: false, message: "Incident not found" });
+    const plan = await getRecoveryPlan(id);
+    res.json({
+      success: true,
+      data: {
+        incident: state.incident,
+        attribution: state.incident.attributed_cause,
+        blast_radius: state.incident.blast_radius,
+        recovery_plan: plan,
+        execution_summary: state.execution_summary,
+        verification_history: state.verification_history,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "Failed to fetch escalation bundle" });
   }
 }

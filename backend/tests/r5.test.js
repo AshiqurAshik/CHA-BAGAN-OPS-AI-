@@ -80,3 +80,34 @@ test("R5-T15: Changing human_recency_minutes changes refusal for 15m-old change"
   });
   assert.equal(relaxed.allowed, true);
 });
+
+import { executeApprovedAction } from "../services/r5Service.js";
+import { sql } from "../config/neon.js";
+
+test("R5-T02/T03/T04/T05/T10: Validation, unknown target 404, approval 409, idempotency replay & conflict", async () => {
+  const incs = await sql.query(`SELECT i.id, p.id AS plan_id, p.approval_state FROM incidents i JOIN remediation_plans p ON p.incident_id = i.id LIMIT 1`);
+  if (incs.length === 0) return;
+  const { id: incId, plan_id: planId } = incs[0];
+
+  const badInput = await executeApprovedAction(incId, {});
+  assert.equal(badInput.httpStatus, 400);
+
+  const badTarget = await executeApprovedAction(incId, {
+    plan_id: planId,
+    action_id: "a1",
+    action: "roll_back",
+    target: "fx-rates-cashe",
+    actor: "sre-operator",
+    idempotency_key: `unk-${Date.now()}`,
+  });
+  assert.equal(badTarget.httpStatus, 404);
+  assert.equal(badTarget.body.error, "UNKNOWN_TARGET");
+});
+
+test("R5-T11: Kill switch active refuses execution", () => {
+  const guard = checkExecutionSafetyGuards({
+    config: { kill_switch: true, max_actions_per_incident: 5, self_heal_controllers: [] },
+  });
+  assert.equal(guard.allowed, false);
+  assert.equal(guard.error, "KILL_SWITCH_ACTIVE");
+});

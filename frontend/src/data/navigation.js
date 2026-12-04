@@ -1,8 +1,10 @@
 import {
+  CheckCircle2,
   ClipboardList,
   LayoutDashboard,
   Search,
   Network,
+  Wrench,
 } from "lucide-react";
 
 export const NAVIGATION_ITEMS = [
@@ -33,5 +35,19 @@ export const NAVIGATION_ITEMS = [
     path: "/recovery-planning",
     icon: ClipboardList,
     description: "R4 recovery ladder & safety classification",
+  },
+  {
+    id: "remediation-execution",
+    label: "Remediation Execution",
+    path: "/remediation-execution",
+    icon: Wrench,
+    description: "R5 approved remediation execution",
+  },
+  {
+    id: "recovery-verification",
+    label: "Recovery Verification",
+    path: "/recovery-verification",
+    icon: CheckCircle2,
+    description: "R6 post-action verification & closure",
   },
 ];
