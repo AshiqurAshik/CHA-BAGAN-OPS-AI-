@@ -21,6 +21,17 @@ import {
   postSimulatePostActionTelemetry,
   postVerification,
 } from "../controllers/incidentController.js";
+import {
+  getEvidenceContext,
+  getEvidenceRelationships,
+  getEvidenceSources,
+  getEvidenceTimeline,
+  getIncidentEvidenceRecords,
+  postBuildEvidenceContext,
+  postCollectEvidence,
+  postCorrelateEvidence,
+  postDiscoverEvidence,
+} from "../controllers/r9Controller.js";
 
 const router = Router();
 
@@ -47,5 +58,16 @@ router.get("/:id/escalation-bundle", fetchEscalationBundle);
 router.post("/:id/closure", postClosure);
 router.post("/:id/resume", postResume);
 router.post("/:id/reopen", postReopen);
+
+// R9 Evidence Correlation & Retrieval endpoints
+router.post("/:id/evidence/discover", postDiscoverEvidence);
+router.get("/:id/evidence/sources", getEvidenceSources);
+router.post("/:id/evidence/collect", postCollectEvidence);
+router.get("/:id/evidence/records", getIncidentEvidenceRecords);
+router.post("/:id/evidence/correlate", postCorrelateEvidence);
+router.get("/:id/evidence/relationships", getEvidenceRelationships);
+router.post("/:id/evidence/context", postBuildEvidenceContext);
+router.get("/:id/evidence/context", getEvidenceContext);
+router.get("/:id/evidence/timeline", getEvidenceTimeline);
 
 export default router;

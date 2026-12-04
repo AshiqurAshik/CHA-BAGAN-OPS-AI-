@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Gauge,
+  GitBranch,
   LayoutDashboard,
   LineChart,
   Network,
@@ -89,6 +90,13 @@ export const NAVIGATION_SECTIONS = [
         path: "/telemetry",
         icon: Activity,
         description: "OpenTelemetry pipeline, metrics, logs, traces & TC01–TC15 suite",
+      },
+      {
+        id: "evidence-correlation",
+        label: "Evidence Intelligence (R9)",
+        path: "/evidence-correlation",
+        icon: GitBranch,
+        description: "Cross-signal evidence correlation graph, timeline & unified context",
       },
       {
         id: "advanced-slo",

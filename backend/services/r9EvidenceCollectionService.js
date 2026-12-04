@@ -229,7 +229,7 @@ export async function collectNormalizedEvidence(incidentId, options = {}) {
       sql.query(
         `SELECT id, incident_id, service_id, event_type, actor, summary, metadata, created_at
          FROM history_events
-         WHERE incident_id = $1
+         WHERE incident_id = $1 AND event_type NOT LIKE 'r9_%'
          ORDER BY created_at DESC
          LIMIT 100`,
         [incidentId]

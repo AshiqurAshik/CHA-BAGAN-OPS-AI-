@@ -4,6 +4,7 @@ import { getActiveOtelContext, withOtelSpan } from "../config/otel.js";
 import { analyzeConfigCandidates, classifyFailureMechanism } from "./r2ClassifierService.js";
 import { collectIncidentEvidence, getIncidentById } from "./r2EvidenceService.js";
 import { validateAttribution } from "./r2ValidationService.js";
+import { buildAndPersistEvidenceContext, getStoredEvidenceContext } from "./r9EvidenceContextService.js";
 
 async function recordHistory(incidentId, serviceId, eventType, summary, metadata = {}) {
   await sql.query(
@@ -27,6 +28,13 @@ export async function startAttribution(incidentId, options = {}) {
       });
 
       const evidence = await collectIncidentEvidence(incident);
+      let r9Context = await getStoredEvidenceContext(incidentId, { scenarioId: evidence.scenario_id }).catch(() => null);
+      if (!r9Context && options.autoBuildR9Context !== false) {
+        r9Context = await buildAndPersistEvidenceContext(incidentId, {
+          scenarioId: evidence.scenario_id,
+          useGemini: false,
+        }).catch(() => null);
+      }
       await recordHistory(incidentId, incident.service_id, "r2_evidence_collected", "Collected metrics, logs, traces, latency onset, and config revisions", {
         metrics: evidence.metrics.length,
         logs: evidence.logs.length,
@@ -84,6 +92,9 @@ export async function startAttribution(incidentId, options = {}) {
         deterministic_mechanism: mechanismResult,
         latency_analysis: evidence.latency_analysis,
         correlated_trace_ids: evidence.correlated_trace_ids || [],
+        r9_context_id: r9Context?.id || null,
+        r9_completeness_status: r9Context?.completeness_status || null,
+        r9_correlation_count: r9Context?.correlation_count ?? null,
         execution_trace_id: getActiveOtelContext()?.traceId || otelCtx?.traceId || null,
         missing_evidence: evidence.missing_evidence,
         signal_diagnostics: evidence.signal_diagnostics,
@@ -127,7 +138,8 @@ export async function getEvidence(incidentId) {
   const incident = await getIncidentById(incidentId);
   if (!incident) return null;
   const evidence = await collectIncidentEvidence(incident);
-  return { incident_id: incidentId, ...evidence };
+  const r9Context = await getStoredEvidenceContext(incidentId, { scenarioId: evidence.scenario_id }).catch(() => null);
+  return { incident_id: incidentId, ...evidence, r9_context: r9Context };
 }
 
 export async function getCandidates(incidentId) {

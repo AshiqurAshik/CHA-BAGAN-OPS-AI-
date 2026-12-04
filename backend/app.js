@@ -8,6 +8,7 @@ import sloRoutes from "./routes/sloRoutes.js";
 import incidentRoutes from "./routes/incidentRoutes.js";
 import executionRoutes from "./routes/executionRoutes.js";
 import telemetryRoutes from "./routes/telemetryRoutes.js";
+import evidenceRoutes from "./routes/evidenceRoutes.js";
 
 const app = express();
 
@@ -22,6 +23,7 @@ app.use("/api/db-check", dbRoutes);
 app.use("/api/slo", sloRoutes);
 app.use("/api/incidents", incidentRoutes);
 app.use("/api/telemetry", telemetryRoutes);
+app.use("/api/evidence", evidenceRoutes);
 app.use("/api", executionRoutes);
 
 app.use((req, res) => {

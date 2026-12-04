@@ -167,7 +167,7 @@ export async function discoverIncidentEvidenceSources(incidentId, options = {}) 
       const rows = await sql.query(
         `SELECT COUNT(*)::int AS cnt, MAX(created_at) AS latest
          FROM history_events
-         WHERE incident_id = $1`,
+         WHERE incident_id = $1 AND event_type NOT LIKE 'r9_%'`,
         [incidentId]
       );
       return { count: rows[0]?.cnt || 0, latest: rows[0]?.latest || null };

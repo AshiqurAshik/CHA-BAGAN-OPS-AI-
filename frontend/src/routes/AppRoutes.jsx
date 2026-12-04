@@ -15,6 +15,7 @@ const RecoveryPlans = lazy(() => import("../pages/RecoveryPlans"));
 const Remediation = lazy(() => import("../pages/Remediation"));
 const RecoveryVerification = lazy(() => import("../pages/RecoveryVerification"));
 const Telemetry = lazy(() => import("../pages/Telemetry"));
+const EvidenceCorrelation = lazy(() => import("../pages/EvidenceCorrelation"));
 const AgentControl = lazy(() => import("../pages/AgentControl"));
 const History = lazy(() => import("../pages/History"));
 const Settings = lazy(() => import("../pages/Settings"));
@@ -46,6 +47,7 @@ export default function AppRoutes() {
           <Route path="/recovery-verification" element={<RecoveryVerification />} />
           <Route path="/verification" element={<Navigate to="/recovery-verification" replace />} />
           <Route path="/telemetry" element={<Telemetry />} />
+          <Route path="/evidence-correlation" element={<EvidenceCorrelation />} />
           <Route path="/agent-control" element={<AgentControl />} />
           <Route path="/history" element={<History />} />
           <Route path="/settings" element={<Settings />} />

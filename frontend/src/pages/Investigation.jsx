@@ -130,7 +130,14 @@ export default function Investigation() {
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedId && (
+            <Link to={`/evidence-correlation?incidentId=${encodeURIComponent(selectedId)}`}>
+              <Button size="sm" variant="secondary">
+                R9 Evidence Graph
+              </Button>
+            </Link>
+          )}
           <Button size="sm" variant="secondary" onClick={() => loadIncidentDetails()} disabled={loading || running}>
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
