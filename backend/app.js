@@ -25,7 +25,10 @@ const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
 app.use(cors({
   origin(origin, callback) {
     if (!origin) return callback(null, true);
-    if (allowedOrigins.includes(origin) || /\.vercel\.app$/i.test(origin)) {
+    if (
+      allowedOrigins.includes(origin) ||
+      /\.(vercel|netlify)\.app$/i.test(origin)
+    ) {
       return callback(null, true);
     }
     return callback(null, false);
