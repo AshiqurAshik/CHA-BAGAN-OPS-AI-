@@ -1,4 +1,6 @@
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const RAW_API_BASE = (import.meta.env.VITE_API_URL || "https://cha-bagan-backend.vercel.app/api").replace(/\/+$/, "");
+export const API_BASE = RAW_API_BASE.endsWith("/api") ? RAW_API_BASE : `${RAW_API_BASE}/api`;
+export const API_ORIGIN = API_BASE.replace(/\/api$/, "");
 const DEFAULT_TIMEOUT_MS = 15000;
 
 export function normalizeApiError(err, fallbackStage = null) {

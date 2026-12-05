@@ -16,7 +16,7 @@ import {
   TrendingUp,
   XCircle,
 } from "lucide-react";
-import { apiRequest } from "../utils/api";
+import { API_ORIGIN, apiRequest } from "../utils/api";
 
 const SERVICES = ["cha-bagan-backend", "gateway-edge", "payment-processor", "checkout-api"];
 
@@ -95,8 +95,8 @@ export default function AutonomousOptimization() {
   }, [fetchOverview]);
 
   useEffect(() => {
-    const apiBase = import.meta.env.VITE_API_URL || "http://localhost:5000";
-    const socket = io(apiBase, { transports: ["websocket", "polling"], reconnectionAttempts: 3 });
+    if (/\.vercel\.app$/i.test(new URL(API_ORIGIN).hostname)) return undefined;
+    const socket = io(API_ORIGIN, { transports: ["websocket", "polling"], reconnectionAttempts: 3 });
 
     socket.on("connect", () => setSocketConnected(true));
     socket.on("disconnect", () => setSocketConnected(false));

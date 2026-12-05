@@ -95,6 +95,19 @@ export async function startAttribution(incidentId, options = {}) {
         r9_context_id: r9Context?.id || null,
         r9_completeness_status: r9Context?.completeness_status || null,
         r9_correlation_count: r9Context?.correlation_count ?? null,
+        evidence_counts: {
+          metrics: evidence.metrics.length,
+          logs: evidence.logs.length,
+          traces: evidence.traces.length,
+          config_revisions: evidence.config_revisions.length,
+          unique_evidence_total:
+            evidence.metrics.length +
+            evidence.logs.length +
+            evidence.traces.length +
+            evidence.config_revisions.length,
+          r9_correlation_count: r9Context?.correlation_count ?? 0,
+          r9_completeness_status: r9Context?.completeness_status || null,
+        },
         execution_trace_id: getActiveOtelContext()?.traceId || otelCtx?.traceId || null,
         missing_evidence: evidence.missing_evidence,
         signal_diagnostics: evidence.signal_diagnostics,

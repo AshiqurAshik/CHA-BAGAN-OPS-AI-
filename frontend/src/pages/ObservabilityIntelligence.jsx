@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import WorkspaceContextBar from "../components/common/WorkspaceContextBar";
 import { usePlatform } from "../context/PlatformContext";
-import { apiRequest } from "../utils/api";
+import { API_ORIGIN, apiRequest } from "../utils/api";
 
 const TABS = [
   { id: "overview", label: "Overview & Live Metrics", icon: Cpu },
@@ -100,8 +100,8 @@ export default function ObservabilityIntelligence() {
   }, [loadData]);
 
   useEffect(() => {
-    const apiBase = import.meta.env.VITE_API_URL || "http://localhost:5000";
-    const socket = io(apiBase, { transports: ["websocket", "polling"], reconnectionAttempts: 3 });
+    if (/\.vercel\.app$/i.test(new URL(API_ORIGIN).hostname)) return undefined;
+    const socket = io(API_ORIGIN, { transports: ["websocket", "polling"], reconnectionAttempts: 3 });
     socket.on("optimization:metrics", (snapshot) => {
       if (snapshot) setMetrics(snapshot);
     });

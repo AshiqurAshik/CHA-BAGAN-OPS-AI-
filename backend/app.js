@@ -17,12 +17,35 @@ import { emitStructuredLog } from "./services/monitoringLoggerService.js";
 
 const app = express();
 
+const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 app.use(cors({
-  origin: process.env.FRONTEND_URL || "http://localhost:5173"
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes(origin) || /\.vercel\.app$/i.test(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true,
 }));
 app.use(express.json());
 app.use(createOtelMiddleware());
 app.use(createMonitoringMetricsMiddleware(emitStructuredLog));
+
+app.get("/", (req, res) => {
+  res.json({
+    success: true,
+    service: "cha-bagan-ops-ai-backend",
+    database_configured: Boolean(process.env.DATABASE_URL),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get("/favicon.ico", (req, res) => res.status(204).end());
 
 app.use("/api/health", healthRoutes);
 app.use("/api/db-check", dbRoutes);

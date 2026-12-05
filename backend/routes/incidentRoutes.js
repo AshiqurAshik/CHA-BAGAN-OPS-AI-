@@ -51,6 +51,15 @@ import {
   postCompensateGitSaga,
   postPlanGitSaga,
 } from "../controllers/r11Controller.js";
+import {
+  fetchWorkflowRun,
+  postApproveWorkflow,
+  postPauseWorkflow,
+  postRejectWorkflow,
+  postResumeWorkflow,
+  postRetryWorkflow,
+  postStartWorkflow,
+} from "../controllers/incidentWorkflowController.js";
 
 const router = Router();
 
@@ -79,6 +88,15 @@ router.post("/:id/closure", postClosure);
 router.post("/:id/resume", postResume);
 router.post("/:id/reopen", postReopen);
 router.post("/:id/r1-r6-chain", postR1ToR6Chain);
+
+// Persistent One-Click Sequential Workflow Orchestrator (R1 -> R6)
+router.get("/:id/workflow", fetchWorkflowRun);
+router.post("/:id/workflow/start", postStartWorkflow);
+router.post("/:id/workflow/pause", postPauseWorkflow);
+router.post("/:id/workflow/resume", postResumeWorkflow);
+router.post("/:id/workflow/retry", postRetryWorkflow);
+router.post("/:id/workflow/approve", postApproveWorkflow);
+router.post("/:id/workflow/reject", postRejectWorkflow);
 
 // R9 Evidence Correlation & Retrieval endpoints
 router.post("/:id/evidence/discover", postDiscoverEvidence);
