@@ -7,13 +7,15 @@ import {
   submitHumanReview,
 } from "../services/r2Service.js";
 import { getBlastRadius, runBlastRadiusAssessment } from "../services/r3Service.js";
-import { decideRecoveryPlan, generateRecoveryPlan, getRecoveryPlan } from "../services/r4Service.js";
+import { decideRecoveryPlan, generateRecoveryPlan, getRecoveryPlan, listRecoveryPlans } from "../services/r4Service.js";
 import {
   generateSimulatedPostActionTelemetry,
   getVerificationState,
   verifyIncidentRecovery,
 } from "../services/r6VerificationService.js";
 import { closeIncident, reopenIncident, resumeEscalatedIncident } from "../services/r6ClosureService.js";
+import { executeR1ToR6Chain } from "../services/r1ToR6OrchestratorService.js";
+import { postR10Review } from "./r10Controller.js";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_REVIEW_ACTIONS = new Set(["confirm", "correct", "reject"]);
@@ -101,6 +103,9 @@ export async function fetchCandidates(req, res) {
 }
 
 export async function postHumanReview(req, res) {
+  if (req.body?.review_decision || req.body?.investigation_id) {
+    return postR10Review(req, res);
+  }
   const { id } = req.params;
   if (!isValidUuid(id)) {
     return res.status(400).json({ success: false, message: "Invalid incident ID" });
@@ -188,6 +193,20 @@ export async function fetchRecoveryPlan(req, res) {
   } catch (error) {
     console.error("Error fetching recovery plan:", error.message);
     res.status(500).json({ success: false, message: "Failed to fetch recovery plan" });
+  }
+}
+
+export async function fetchRecoveryPlans(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const plans = await listRecoveryPlans(id);
+    res.json({ success: true, data: plans });
+  } catch (error) {
+    console.error("Error fetching recovery plans:", error.message);
+    res.status(500).json({ success: false, message: "Failed to fetch recovery plans" });
   }
 }
 
@@ -458,5 +477,20 @@ export async function fetchEscalationBundle(req, res) {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: "Failed to fetch escalation bundle" });
+  }
+}
+
+export async function postR1ToR6Chain(req, res) {
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ success: false, message: "Invalid incident ID" });
+  }
+  try {
+    const result = await executeR1ToR6Chain(id, req.body || {});
+    if (!result) return res.status(404).json({ success: false, message: "Incident not found" });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    console.error("R1-R6 chain error:", error.message);
+    res.status(500).json({ success: false, message: "Failed to execute R1-R6 chain" });
   }
 }

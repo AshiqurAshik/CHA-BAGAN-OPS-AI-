@@ -118,13 +118,21 @@ export async function retrieveMultiSourceEvidence(selection, options = {}) {
 
   let indexedRecords = [];
   try {
-    const searchRes = await searchIndexedEvidence({
-      incidentId,
-      scenarioId,
-      limit: 500,
-      offset: 0,
-    });
-    indexedRecords = searchRes?.records || [];
+    let offset = 0;
+    const pageSize = 200;
+    while (offset < 2000) {
+      const searchRes = await searchIndexedEvidence({
+        incidentId,
+        scenarioId,
+        limit: pageSize,
+        offset,
+      });
+      const page = searchRes?.records || [];
+      indexedRecords.push(...page);
+      const total = searchRes?.pagination?.total ?? page.length;
+      if (page.length < pageSize || indexedRecords.length >= total) break;
+      offset += pageSize;
+    }
   } catch (err) {
     r9Errors.push({ stage: "records", error: err.message });
   }

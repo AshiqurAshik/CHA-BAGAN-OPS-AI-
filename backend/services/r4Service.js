@@ -374,6 +374,13 @@ export async function getRecoveryPlan(incidentId) {
   return rows[0] || null;
 }
 
+export async function listRecoveryPlans(incidentId) {
+  return sql.query(
+    `SELECT * FROM remediation_plans WHERE incident_id = $1 ORDER BY created_at DESC`,
+    [incidentId]
+  );
+}
+
 export async function decideRecoveryPlan(incidentId, decision, actor = "sre-operator") {
   const plan = await getRecoveryPlan(incidentId);
   if (!plan) return { error: "Recovery plan not found", status: 404 };

@@ -15,7 +15,7 @@ import {
 import { checkExecutionSafetyGuards } from "./safetyGuardService.js";
 import { ALLOWLISTED_ACTIONS, processOutboxJob } from "../workers/executionWorker.js";
 
-const AUTHORIZED_ACTORS = new Set(["human", "sre-operator", "auto-agent"]);
+const AUTHORIZED_ACTORS = new Set(["human", "sre-operator", "demo-operator", "auto-agent"]);
 const inflightKeys = new Map();
 
 function defaultSafeValueForResource(resource) {

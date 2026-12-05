@@ -16,8 +16,14 @@ export function PlatformProvider({ children }) {
   const [backendStatus, setBackendStatus] = useState("CHECKING");
   const [collectorStatus, setCollectorStatus] = useState("CHECKING");
   const [collectorEndpoint, setCollectorEndpoint] = useState("");
+  const [collectorReason, setCollectorReason] = useState("");
+  const [pipelineMode, setPipelineMode] = useState("");
   const [recentActivity, setRecentActivity] = useState([]);
   const [lastCheckedAt, setLastCheckedAt] = useState(null);
+  const [incidents, setIncidents] = useState([]);
+  const [selectedIncidentId, setSelectedIncidentId] = useState("");
+  const [services, setServices] = useState([]);
+  const [selectedServiceId, setSelectedServiceId] = useState("");
 
   const setEnvironment = useCallback((nextEnv) => {
     const normalized = nextEnv === "DEMO" ? "DEMO" : "LIVE";
@@ -32,13 +38,18 @@ export function PlatformProvider({ children }) {
   const refreshPlatformState = useCallback(
     async (signal) => {
       try {
-        const [healthRes, telemetryRes, historyRes] = await Promise.allSettled([
+        const [healthRes, telemetryRes, historyRes, incRes, svcRes] = await Promise.allSettled([
           apiRequest("/health", { signal, timeoutMs: 8000 }),
           apiRequest(`/telemetry/status?scenarioId=${encodeURIComponent(environment)}`, {
             signal,
             timeoutMs: 8000,
           }),
           apiRequest("/platform/history", { signal, timeoutMs: 8000 }),
+          apiRequest("/incidents", { signal, timeoutMs: 8000 }),
+          apiRequest(`/slo/services?scenarioId=${encodeURIComponent(environment)}`, {
+            signal,
+            timeoutMs: 8000,
+          }),
         ]);
 
         if (healthRes.status === "fulfilled") {
@@ -50,12 +61,27 @@ export function PlatformProvider({ children }) {
         if (telemetryRes.status === "fulfilled") {
           setCollectorStatus(telemetryRes.value?.collector?.status || "UNAVAILABLE");
           setCollectorEndpoint(telemetryRes.value?.collector?.endpoint || "");
+          setCollectorReason(telemetryRes.value?.collector?.reason || "");
+          setPipelineMode(telemetryRes.value?.pipeline_mode || telemetryRes.value?.collector?.pipeline_mode || "");
         } else if (telemetryRes.reason?.name !== "AbortError") {
           setCollectorStatus("UNAVAILABLE");
+          setCollectorReason("Telemetry status check failed or timed out");
         }
 
         if (historyRes.status === "fulfilled" && Array.isArray(historyRes.value)) {
           setRecentActivity(historyRes.value.slice(0, 12));
+        }
+
+        if (incRes.status === "fulfilled") {
+          const list = Array.isArray(incRes.value) ? incRes.value : incRes.value?.incidents || [];
+          setIncidents(list);
+          setSelectedIncidentId((prev) => (prev && list.some((i) => i.id === prev) ? prev : list[0]?.id || ""));
+        }
+
+        if (svcRes.status === "fulfilled") {
+          const svcList = Array.isArray(svcRes.value) ? svcRes.value : svcRes.value?.services || [];
+          setServices(svcList);
+          setSelectedServiceId((prev) => (prev && svcList.some((s) => s.id === prev) ? prev : svcList[0]?.id || ""));
         }
 
         setLastCheckedAt(new Date().toISOString());
@@ -80,8 +106,16 @@ export function PlatformProvider({ children }) {
         backendStatus,
         collectorStatus,
         collectorEndpoint,
+        collectorReason,
+        pipelineMode,
         recentActivity,
         lastCheckedAt,
+        incidents,
+        selectedIncidentId,
+        setSelectedIncidentId,
+        services,
+        selectedServiceId,
+        setSelectedServiceId,
         refreshPlatformState,
       }}
     >

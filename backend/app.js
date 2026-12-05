@@ -9,6 +9,11 @@ import incidentRoutes from "./routes/incidentRoutes.js";
 import executionRoutes from "./routes/executionRoutes.js";
 import telemetryRoutes from "./routes/telemetryRoutes.js";
 import evidenceRoutes from "./routes/evidenceRoutes.js";
+import monitoringRoutes from "./routes/monitoringRoutes.js";
+import optimizationRoutes from "./routes/optimizationRoutes.js";
+import learningRoutes from "./routes/learningRoutes.js";
+import { createMonitoringMetricsMiddleware } from "./services/monitoringMetricsService.js";
+import { emitStructuredLog } from "./services/monitoringLoggerService.js";
 
 const app = express();
 
@@ -17,6 +22,7 @@ app.use(cors({
 }));
 app.use(express.json());
 app.use(createOtelMiddleware());
+app.use(createMonitoringMetricsMiddleware(emitStructuredLog));
 
 app.use("/api/health", healthRoutes);
 app.use("/api/db-check", dbRoutes);
@@ -24,6 +30,9 @@ app.use("/api/slo", sloRoutes);
 app.use("/api/incidents", incidentRoutes);
 app.use("/api/telemetry", telemetryRoutes);
 app.use("/api/evidence", evidenceRoutes);
+app.use("/api/monitoring", monitoringRoutes);
+app.use("/api/optimization", optimizationRoutes);
+app.use("/api/learning", learningRoutes);
 app.use("/api", executionRoutes);
 
 app.use((req, res) => {
